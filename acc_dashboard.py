@@ -1,6 +1,7 @@
 """ACC live dashboard. Windows, no extra packages:  python acc_dashboard.py"""
 import bisect
 import csv
+import math
 import ctypes
 import mmap
 import os
@@ -64,7 +65,9 @@ class ACC:
                     last_ms=u("<i", self.gfx, 144)[0], psi=u("<4f", self.phys, 88),
                     core=u("<4f", self.phys, 152), air_road=u("<2f", self.phys, 288),
                     car=self.text(68), track=self.text(134), session=u("<i", self.gfx, 8)[0],
-                    grip=u("<i", self.gfx, 1556)[0], ballast=u("<f", self.phys, 280)[0])
+                    grip=u("<i", self.gfx, 1556)[0], ballast=u("<f", self.phys, 280)[0],
+                    fuel=u("<f", self.phys, 12)[0], in_pit=u("<i", self.gfx, 160)[0],
+                    capacity=u("<f", self.stat, 416)[0])
 
 
 class History:
@@ -73,6 +76,7 @@ class History:
         self.t = deque(maxlen=n)
         self.s = [deque(maxlen=n) for _ in NAMES]
         self.laps = []    # [time, lap number, lap time ms]
+        self.fuel_laps = []   # [lap, litres used or None (pit lap), litres left]
         self.clock = 0.0  # only advances while live
 
 
@@ -81,6 +85,7 @@ class Session:
     def __init__(self, path=None):
         self.name, self.meta, self.t, self.laps, self.clock = "", {}, [], [], 0
         self.s, self.lap, self.air, self.road = [[] for _ in range(8)], [], [], []
+        self.fuel, self.fuel_laps = [], []
         if path:
             self.load(path)
 
@@ -97,7 +102,7 @@ class Session:
                 else:
                     rows.append(r)
         ix = {c: i for i, c in enumerate(cols)}
-        col = lambda name: [float(r[ix[name]] or 0) for r in rows]
+        col = lambda name: [float(r[ix[name]] or 0) for r in rows] if name in ix else [0.0] * len(rows)
         self.name = os.path.basename(path)
         self.t = col("time_s")
         self.s = [col(f"psi_{w}") for w in WHEELS] + [col(f"core_c_{w}") for w in WHEELS]
@@ -106,10 +111,36 @@ class Session:
         self.clock = self.t[-1] if self.t else 0
         self.laps = [[self.t[i], self.lap[i] - 1, ms[min(i + 10, len(ms) - 1)]]   # lap time lands ~2 s later
                      for i in range(1, len(rows)) if self.lap[i] > self.lap[i - 1]]
+        self.fuel, pit = col("fuel_l"), col("in_pit")   # per-lap fuel, like the live tab
+        base = self.fuel[0] if rows and self.meta.get("mode", "").endswith("laps") else None
+        seen_pit = bool(rows) and pit[0] > 0
+        for i in range(1, len(rows)):
+            if self.lap[i] > self.lap[i - 1]:
+                if base is not None:
+                    used = base - self.fuel[i]
+                    self.fuel_laps.append([self.lap[i] - 1, None if seen_pit or used <= 0 else used, self.fuel[i]])
+                base, seen_pit = self.fuel[i], False
+            seen_pit = seen_pit or pit[i] > 0
 
 
 def mmss(t):
     return f"{int(t) // 60:02d}:{int(t) % 60:02d}"
+
+
+def series_stats(series):   # [(min, max, avg)] per series
+    return [(min(s), max(s), sum(s) / len(s)) for s in series] if series and series[0] else None
+
+
+def enable_drop(widget, callback):
+    widget.drop_target_register(DND_FILES)
+    widget.dnd_bind("<<Drop>>", lambda e: callback(widget.tk.splitlist(e.data)[0]))
+    for child in widget.winfo_children():
+        enable_drop(child, callback)
+
+
+def button(parent, text, bg, command, **kw):
+    return tk.Button(parent, text=text, bg=bg, fg="white", activebackground=bg, activeforeground="white",
+                     relief="flat", bd=0, cursor="hand2", command=command, font=("Segoe UI", 10, "bold"), **kw)
 
 
 class Plot(tk.Canvas):
@@ -196,17 +227,17 @@ class Plot(tk.Canvas):
                              text=f"{ht - x1:+.0f} s" if self.live else mmss(ht))
 
 
-class TyreView(tk.Frame):
-    """Left: [panel slot] + info card + 4 tyre boxes. Right: the plot."""
+class InfoView(tk.Frame):
+    """Left column: [panel slot] + generic info card. Subclasses add their own content below it."""
     FIELDS = ["Session", "Track grip", "Air temp", "Track temp", "BoP ballast", "Recording time"]
 
-    def __init__(self, master, hist, live, on_move=None):
+    def __init__(self, master):
         super().__init__(master, bg=BG)
-        left = tk.Frame(self, bg=BG)
-        left.pack(side="left", fill="y", padx=(0, 10))
-        self.top = tk.Frame(left, bg=CARD)   # recording panel / file panel goes here
+        self.left = tk.Frame(self, bg=BG)
+        self.left.pack(side="left", fill="y", padx=(0, 10))
+        self.top = tk.Frame(self.left, bg=CARD)   # recording panel / file panel goes here
         self.top.pack(fill="x", padx=5, pady=5)
-        info = tk.Frame(left, bg=CARD)
+        info = tk.Frame(self.left, bg=CARD)
         info.pack(fill="x", padx=5, pady=5)
         info.columnconfigure((0, 1), weight=1)
         self.car = tk.Label(info, bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 14, "bold"))
@@ -220,29 +251,6 @@ class TyreView(tk.Frame):
             tk.Label(box, text=key.upper(), bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w")
             self.fields[key] = tk.Label(box, bg=CARD, fg=FG, font=("Segoe UI", 13, "bold"))
             self.fields[key].pack(anchor="w")
-        cards = tk.Frame(left, bg=BG)
-        cards.pack()
-        self.psi, self.tmp = [], []
-        for i, name in enumerate(WHEELS):
-            c = tk.Frame(cards, bg=CARD, width=180, height=150)
-            c.grid(row=i // 2, column=i % 2, padx=5, pady=5)
-            c.pack_propagate(False)
-            tk.Label(c, text=name, bg=CARD, fg=WHEEL_COLORS[i],
-                     font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
-            self.psi.append(tk.Label(c, text="--", bg=CARD, fg=FG, font=("Segoe UI", 26, "bold")))
-            self.psi[-1].pack(anchor="w", padx=12)
-            self.tmp.append(tk.Label(c, text="--", bg=CARD, fg=DIM, font=("Segoe UI", 16)))
-            self.tmp[-1].pack(anchor="w", padx=12)
-        self.plot = Plot(self, hist, live, on_move)
-        self.plot.pack(side="left", fill="both", expand=True)
-
-    def show_tyres(self, psi, core):
-        for i in range(4):
-            ok = psi is not None and psi[i] > 1
-            t = core[i] if ok else 0
-            color = "#4aa3ff" if t < 70 else "#3ddc97" if t <= 100 else "#ff5c6c"
-            self.psi[i].config(text=f"{psi[i]:.1f} psi" if ok else "--")
-            self.tmp[i].config(text=f"{t:.0f} °C core" if ok else "--", fg=color if ok else DIM)
 
     def show_info(self, car, track, vals, fg):
         self.car.config(text=car, fg=fg)
@@ -250,27 +258,42 @@ class TyreView(tk.Frame):
         for key, label in self.fields.items():
             label.config(text=vals.get(key, "--"), fg=fg)
 
+    def show_live_info(self, d, h, r):
+        fg = FG if d["status"] == LIVE else DIM
+        if not d["car"]:
+            return self.show_info("Waiting for ACC", "", {}, DIM)
+        air, road = d["air_road"]
+        grip = GRIPS[d["grip"]] if 0 <= d["grip"] < len(GRIPS) else "--"
+        self.show_info(pretty(d["car"]), pretty(d["track"]), {
+            "Session": SESSIONS.get(d["session"], "--"), "Track grip": grip,
+            "Air temp": f"{air:.0f} °C", "Track temp": f"{road:.0f} °C", "BoP ballast": f"{d['ballast']:.0f} kg",
+            "Recording time": mmss(h.clock - r.t0) if r.file else "--"}, fg)
 
-def button(parent, text, bg, command, **kw):
-    return tk.Button(parent, text=text, bg=bg, fg="white", activebackground=bg, activeforeground="white",
-                     relief="flat", bd=0, cursor="hand2", command=command, font=("Segoe UI", 10, "bold"), **kw)
+    def show_session_info(self, s, i=None):
+        m, j = s.meta, i if i is not None else 0
+        total = mmss(s.clock)
+        self.show_info(pretty(m.get("car", "")) or "No session loaded", pretty(m.get("track", "")), {
+            "Session": m.get("session") or "--",
+            "Air temp": f"{s.air[j]:.0f} °C" if s.t else "--", "Track temp": f"{s.road[j]:.0f} °C" if s.t else "--",
+            "BoP ballast": f"{float(m['ballast_kg']):.0f} kg" if m.get("ballast_kg") else "--",
+            "Recording time": total if i is None or not s.t else f"{mmss(s.t[i])} / {total}  ·  lap {s.lap[i]}"},
+            FG if s.t else DIM)
 
 
-class LiveView(TyreView):
+class RecPanel(tk.Frame):
     HINTS = {"manual": "Records until you press stop.", "laps": "Starts at the next start/finish line.",
              "time": "Starts now; only time on track counts."}
 
     def __init__(self, master, app):
-        super().__init__(master, app.hist, True)
+        super().__init__(master, bg=CARD)
         self.app, self.mode, self.values = app, "manual", {"laps": "3", "time": "10"}
-        top = self.top
-        head = tk.Frame(top, bg=CARD)
+        head = tk.Frame(self, bg=CARD)
         head.pack(fill="x", padx=12, pady=(10, 6))
-        tk.Label(head, text="RECORDING", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(side="left")
+        tk.Label(head, text="RECORDING  (all tabs)", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(side="left")
         link = tk.Label(head, text="open folder", bg=CARD, fg=DIM, cursor="hand2", font=("Segoe UI", 8))
         link.pack(side="right")
         link.bind("<Button-1>", lambda e: (os.makedirs(app.rec.folder, exist_ok=True), os.startfile(app.rec.folder)))
-        seg = tk.Frame(top, bg=CARD)
+        seg = tk.Frame(self, bg=CARD)
         seg.pack(fill="x", padx=12)
         self.segs = {}
         for key, text in (("manual", "Manual"), ("laps", "Laps"), ("time", "Time")):
@@ -278,7 +301,7 @@ class LiveView(TyreView):
             lbl.pack(side="left", fill="x", expand=True, padx=(0, 3))
             lbl.bind("<Button-1>", lambda e, k=key: self.set_mode(k))
             self.segs[key] = lbl
-        row = tk.Frame(top, bg=CARD)
+        row = tk.Frame(self, bg=CARD)
         row.pack(fill="x", padx=12, pady=(8, 0))
         self.entry = tk.Entry(row, width=5, justify="center", relief="flat", font=("Segoe UI", 12, "bold"),
                               bg="#11151a", fg=FG, insertbackground=FG, disabledbackground=CARD,
@@ -288,7 +311,7 @@ class LiveView(TyreView):
         self.unit.pack(side="left", padx=6)
         self.btn = button(row, "", "#2ea36b", self.toggle, padx=14, pady=5)
         self.btn.pack(side="right")
-        self.hint = tk.Label(top, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9))
+        self.hint = tk.Label(self, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9))
         self.hint.pack(fill="x", padx=12, pady=(6, 10))
         self.set_mode("manual")
 
@@ -319,93 +342,222 @@ class LiveView(TyreView):
         error = self.app.begin(self.mode, int(value) if self.mode == "laps" else value)
         self.hint.config(text=error or self.HINTS[self.mode], fg="#ff5c6c" if error else DIM)
 
+    def sync(self):   # keep the start/stop button in step with the recorder
+        r = self.app.rec
+        color = "#d9485a" if r.active else "#2ea36b"
+        self.btn.config(text="■  Stop recording" if r.file else "Cancel" if r.armed else "●  Start recording",
+                        bg=color, activebackground=color)
+        self.entry.config(state="disabled" if r.active or self.mode == "manual" else "normal")
+
+
+class FilePanel(tk.Frame):
+    def __init__(self, master, app):
+        super().__init__(master, bg=CARD)
+        tk.Label(self, text="SESSION FILE  (shared by all tabs)", bg=CARD, fg=DIM,
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(self, bg=CARD)
+        row.pack(fill="x", padx=12)
+        self.name = tk.Label(row, text="No file loaded", bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 10))
+        self.name.pack(side="left", fill="x", expand=True)
+        button(row, "Open...", ACCENT, lambda: self.open(app), padx=14, pady=5).pack(side="right")
+        tk.Label(self, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9), text=
+                 "Or drop a recording (.csv) anywhere on this tab." if TkinterDnD
+                 else "pip install tkinterdnd2 to enable drag and drop.").pack(fill="x", padx=12, pady=(6, 10))
+
+    def open(self, app):
+        path = filedialog.askopenfilename(initialdir=app.rec.folder, filetypes=[("Recordings", "*.csv")])
+        if path:
+            app.load_session(path)
+
+
+class TyreView(InfoView):
+    """Info card + 4 tyre boxes on the left, the plot on the right."""
+    def __init__(self, master, hist, live, on_move=None):
+        super().__init__(master)
+        cards = tk.Frame(self.left, bg=BG)
+        cards.pack()
+        self.psi, self.tmp, self.pst, self.tst = [], [], [], []
+        for i, name in enumerate(WHEELS):
+            c = tk.Frame(cards, bg=CARD, width=180, height=186)
+            c.grid(row=i // 2, column=i % 2, padx=5, pady=5)
+            c.pack_propagate(False)
+            tk.Label(c, text=name, bg=CARD, fg=WHEEL_COLORS[i],
+                     font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+            self.psi.append(tk.Label(c, text="--", bg=CARD, fg=FG, font=("Segoe UI", 24, "bold")))
+            self.psi[-1].pack(anchor="w", padx=12)
+            self.pst.append(tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9)))
+            self.pst[-1].pack(anchor="w", padx=12)
+            self.tmp.append(tk.Label(c, text="--", bg=CARD, fg=DIM, font=("Segoe UI", 16)))
+            self.tmp[-1].pack(anchor="w", padx=12, pady=(8, 0))
+            self.tst.append(tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9)))
+            self.tst[-1].pack(anchor="w", padx=12)
+        self.note = tk.Label(self.left, bg=BG, fg=DIM, font=("Segoe UI", 9))
+        self.note.pack(pady=(0, 4))
+        self.plot = Plot(self, hist, live, on_move)
+        self.plot.pack(side="left", fill="both", expand=True)
+
+    def show_tyres(self, psi, core, stats=None):   # stats: [(min, max, avg)] x 8 (4 pressures, 4 temps)
+        for i in range(4):
+            ok = psi is not None and psi[i] > 1
+            t = core[i] if ok else 0
+            color = "#4aa3ff" if t < 70 else "#3ddc97" if t <= 100 else "#ff5c6c"
+            self.psi[i].config(text=f"{psi[i]:.1f} psi" if ok else "--")
+            self.tmp[i].config(text=f"{t:.0f} °C core" if ok else "--", fg=color if ok else DIM)
+            p, c = (stats[i], stats[4 + i]) if stats else (None, None)
+            self.pst[i].config(text=f"min {p[0]:.1f}   max {p[1]:.1f}   avg {p[2]:.1f}" if p else "")
+            self.tst[i].config(text=f"min {c[0]:.0f}   max {c[1]:.0f}   avg {c[2]:.0f}" if c else "")
+
+
+class LiveView(TyreView):
+    def __init__(self, master, app):
+        super().__init__(master, app.hist, True)
+        self.app = app
+        self.panel = RecPanel(self.top, app)
+        self.panel.pack(fill="x")
+
     def update_view(self, d):
         h, r = self.app.hist, self.app.rec
         self.plot.draw()
         i = self.plot.hover   # cursor on the plot: show that moment in the tyre boxes
-        if i is not None:
-            self.show_tyres([h.s[k][i] for k in range(4)], [h.s[k][i] for k in range(4, 8)])
-        else:
-            self.show_tyres(d["psi"], d["core"])
-        fg = FG if d["status"] == LIVE else DIM
-        if d["car"]:
-            air, road = d["air_road"]
-            grip = GRIPS[d["grip"]] if 0 <= d["grip"] < len(GRIPS) else "--"
-            self.show_info(pretty(d["car"]), pretty(d["track"]), {
-                "Session": SESSIONS.get(d["session"], "--"), "Track grip": grip,
-                "Air temp": f"{air:.0f} °C", "Track temp": f"{road:.0f} °C", "BoP ballast": f"{d['ballast']:.0f} kg",
-                "Recording time": mmss(h.clock - r.t0) if r.file else "--"}, fg)
-        else:
-            self.show_info("Waiting for ACC", "", {}, DIM)
-        busy = r.active   # keep the start/stop button in sync
-        self.btn.config(text="■  Stop recording" if r.file else "Cancel" if r.armed else "●  Start recording",
-                        bg="#d9485a" if busy else "#2ea36b", activebackground="#d9485a" if busy else "#2ea36b")
-        self.entry.config(state="disabled" if busy or self.mode == "manual" else "normal")
+        psi, core = (d["psi"], d["core"]) if i is None else (
+            [h.s[k][i] for k in range(4)], [h.s[k][i] for k in range(4, 8)])
+        stats = r.summary() if r.file else series_stats(h.s)
+        self.show_tyres(psi, core, stats)
+        self.note.config(text="min / max / avg: current recording" if r.file else
+                         f"min / max / avg: last {WINDOW_S // 60} min")
+        self.show_live_info(d, h, r)
+        self.panel.sync()
 
 
 class SessionView(TyreView):
     def __init__(self, master, app):
         self.app, self.session = app, Session()
         super().__init__(master, self.session, False, self.refresh)
-        head = tk.Frame(self.top, bg=CARD)
-        head.pack(fill="x", padx=12, pady=(10, 4))
-        tk.Label(head, text="SESSION FILE", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(side="left")
-        row = tk.Frame(self.top, bg=CARD)
-        row.pack(fill="x", padx=12)
-        self.name = tk.Label(row, text="No file loaded", bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 10))
-        self.name.pack(side="left", fill="x", expand=True)
-        button(row, "Open...", ACCENT, self.open, padx=14, pady=5).pack(side="right")
-        tk.Label(self.top, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9), text=
-                 "Or drop a recording (.csv) anywhere on this tab." if TkinterDnD
-                 else "pip install tkinterdnd2 to enable drag and drop."
-                 ).pack(fill="x", padx=12, pady=(6, 10))
+        self.panel = FilePanel(self.top, app)
+        self.panel.pack(fill="x")
+        app.session_views.append(self)
         if TkinterDnD:
-            self.register_drop(self)
+            enable_drop(self, app.load_session)
 
-    def register_drop(self, widget):
-        widget.drop_target_register(DND_FILES)
-        widget.dnd_bind("<<Drop>>", lambda e: self.load(self.tk.splitlist(e.data)[0]))
-        for child in widget.winfo_children():
-            self.register_drop(child)
-
-    def open(self):
-        path = filedialog.askopenfilename(initialdir=self.app.rec.folder, filetypes=[("Recordings", "*.csv")])
-        if path:
-            self.load(path)
-
-    def load(self, path):
-        try:
-            self.session = Session(path)
-        except Exception as e:
-            return messagebox.showerror("Session", f"Could not read {os.path.basename(path)}:\n{e}")
-        self.plot.h = self.session
-        self.name.config(text=self.session.name)
+    def set_session(self, session):
+        self.session = self.plot.h = session
+        self.panel.name.config(text=session.name)
         self.refresh()
 
     def refresh(self):
-        s, m = self.session, self.session.meta
+        s, i = self.session, self.plot.hover
         self.plot.draw()
         i = self.plot.hover
         self.show_tyres(None if i is None else [s.s[k][i] for k in range(4)],
                         None if i is None else [s.s[k][i] for k in range(4, 8)])
-        j = i if i is not None else 0
-        total = mmss(s.clock)
-        self.show_info(pretty(m.get("car", "")) or "No session loaded", pretty(m.get("track", "")), {
-            "Session": m.get("session") or "--",
-            "Air temp": f"{s.air[j]:.0f} °C" if s.t else "--", "Track temp": f"{s.road[j]:.0f} °C" if s.t else "--",
-            "BoP ballast": f"{float(m['ballast_kg']):.0f} kg" if m.get("ballast_kg") else "--",
-            "Recording time": total if i is None or not s.t else f"{mmss(s.t[i])} / {total}  ·  lap {s.lap[i]}"},
-            FG if s.t else DIM)
+        self.show_session_info(s, i)
 
 
-class TyresPage(tk.Frame):
-    title = "Tyres"
+class FuelView(InfoView):
+    """Info card + fuel readings + a planner on the left, the per-lap table on the right."""
+    def __init__(self, master):
+        super().__init__(master)
+        cards = tk.Frame(self.left, bg=BG)
+        cards.pack()
+        self.vals, self.subs, self.args, self.lines = {}, {}, None, None
+        for i, key in enumerate(["FUEL", "LAST LAP", "AVERAGE / LAP", "LAPS LEFT"]):
+            c = tk.Frame(cards, bg=CARD, width=180, height=104)
+            c.grid(row=i // 2, column=i % 2, padx=5, pady=5)
+            c.pack_propagate(False)
+            tk.Label(c, text=key, bg=CARD, fg=DIM, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+            self.vals[key] = tk.Label(c, text="--", bg=CARD, fg=FG, font=("Segoe UI", 22, "bold"))
+            self.vals[key].pack(anchor="w", padx=12)
+            self.subs[key] = tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9))
+            self.subs[key].pack(anchor="w", padx=12)
+        plan = tk.Frame(self.left, bg=CARD)
+        plan.pack(fill="x", padx=5, pady=5)
+        tk.Label(plan, text="PLAN", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(plan, bg=CARD)
+        row.pack(fill="x", padx=12, pady=(0, 10))
+        self.laps_in = tk.Entry(row, width=5, justify="center", relief="flat", font=("Segoe UI", 12, "bold"),
+                                bg="#11151a", fg=FG, insertbackground=FG)
+        self.laps_in.insert(0, "30")
+        self.laps_in.pack(side="left", ipady=4)
+        self.laps_in.bind("<KeyRelease>", lambda e: self.args and self.render(*self.args))
+        tk.Label(row, text="laps  →", bg=CARD, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=6)
+        self.need = tk.Label(row, text="--", bg=CARD, fg=FG, font=("Segoe UI", 12, "bold"))
+        self.need.pack(side="left")
+        right = tk.Frame(self, bg=CARD)
+        right.pack(side="left", fill="both", expand=True)
+        tk.Label(right, text="  LAP     TIME         USED        LEFT", bg=CARD, fg=DIM, anchor="w",
+                 font=("Consolas", 11, "bold")).pack(fill="x", padx=12, pady=(12, 4))
+        self.table = tk.Listbox(right, bg=CARD, fg=FG, bd=0, highlightthickness=0, activestyle="none",
+                                selectbackground=CARD, font=("Consolas", 12))
+        self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
+    def render(self, fuel, cap, rows, ms_by_lap, fg):   # rows: [lap, used or None, left]
+        self.args = (fuel, cap, rows, ms_by_lap, fg)
+        used = [r[1] for r in rows if r[1]]
+        avg = sum(used) / len(used) if used else None
+        last = used[-1] if used else None
+        have = fuel is not None and fuel > 0
+        card = lambda k, text, sub="": (self.vals[k].config(text=text, fg=fg), self.subs[k].config(text=sub))
+        card("FUEL", f"{fuel:.1f} L" if have else "--", f"{fuel / cap * 100:.0f}% of tank" if have and 20 < cap < 200 else "")
+        card("LAST LAP", f"{last:.2f} L" if last else "--")
+        card("AVERAGE / LAP", f"{avg:.2f} L" if avg else "--", f"over {len(used)} laps" if used else "")
+        card("LAPS LEFT", f"{fuel / avg:.1f}" if avg and have else "--")
+        try:
+            n = float(self.laps_in.get().replace(",", "."))
+            need = f"{n * avg:.1f} L" if avg else "--"
+            if avg and 20 < cap < 200 and have:
+                need += f"   ·   {max(0, math.ceil((n * avg - fuel) / cap))} stop(s)"
+        except ValueError:
+            need = "--"
+        self.need.config(text=need)
+        lines = [f"  {lap:>3}   {lap_time(ms_by_lap.get(lap, 0)) or '--':>9}   "
+                 + (f"{u:>6.2f} L   {left:>6.1f} L" if u else f"{'pit / n.a.':>10}   {left:>6.1f} L")
+                 for lap, u, left in rows]
+        if lines != self.lines:
+            self.lines = lines
+            self.table.delete(0, "end")
+            self.table.insert("end", *lines)
+            self.table.yview_moveto(1)
+
+
+class FuelLive(FuelView):
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.panel = RecPanel(self.top, app)
+        self.panel.pack(fill="x")
+
+    def update_view(self, d):
+        h, r = self.app.hist, self.app.rec
+        self.show_live_info(d, h, r)
+        self.render(d["fuel"], d["capacity"], h.fuel_laps, {lap: ms for _, lap, ms in h.laps},
+                    FG if d["status"] == LIVE else DIM)
+        self.panel.sync()
+
+
+class FuelSession(FuelView):
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.panel = FilePanel(self.top, app)
+        self.panel.pack(fill="x")
+        app.session_views.append(self)
+        if TkinterDnD:
+            enable_drop(self, app.load_session)
+
+    def set_session(self, s):
+        self.panel.name.config(text=s.name)
+        self.show_session_info(s)
+        cap = float(s.meta.get("tank_l") or 0)
+        self.render(s.fuel[-1] if s.fuel else None, cap, s.fuel_laps, {lap: ms for _, lap, ms in s.laps},
+                    FG if s.t else DIM)
+
+
+class TabbedPage(tk.Frame):
+    """Live + Sessions tabs."""
     def __init__(self, master, app):
         super().__init__(master, bg=BG)
         bar = tk.Frame(self, bg=BG)
         bar.pack(fill="x", pady=(0, 8))
-        self.views = {"Live": LiveView(self, app), "Sessions": SessionView(self, app)}
+        self.views = {"Live": self.LIVE(self, app), "Sessions": self.SESSIONS(self, app)}
         self.tabs = {}
         for name in self.views:
             tab = tk.Label(bar, text=name, padx=16, pady=6, cursor="hand2", font=("Segoe UI", 11, "bold"))
@@ -421,17 +573,25 @@ class TyresPage(tk.Frame):
             self.tabs[n].config(fg=ACCENT if n == name else DIM, bg="#1f2530" if n == name else BG)
 
     def update_view(self, d):
-        if self.current == "Live":   # the Sessions tab only redraws on load / hover
+        if self.current == "Live":   # Sessions tabs only redraw on load / hover
             self.views["Live"].update_view(d)
 
 
-PAGES = [TyresPage]   # add new pages here (class with .title and update_view(d), built as cls(body, app))
+class TyresPage(TabbedPage):
+    title, LIVE, SESSIONS = "Tyres", LiveView, SessionView
+
+
+class FuelPage(TabbedPage):
+    title, LIVE, SESSIONS = "Fuel", FuelLive, FuelSession
+
+
+PAGES = [TyresPage, FuelPage]   # add new pages here (class with .title and update_view(d), built as cls(body, app))
 
 
 class Recorder:
     """Saves one CSV per recording. Modes: manual, laps (full laps), time (minutes of live driving)."""
     COLUMNS = (["time_s", "lap", "last_lap_ms"] + [f"psi_{w}" for w in WHEELS]
-               + [f"core_c_{w}" for w in WHEELS] + ["air_c", "track_c"])
+               + [f"core_c_{w}" for w in WHEELS] + ["air_c", "track_c", "fuel_l", "in_pit"])
 
     def __init__(self, folder):
         self.folder, self.file, self.mode, self.armed = folder, None, None, False
@@ -459,12 +619,16 @@ class Recorder:
         mode = {"manual": "manual", "laps": f"{self.limit:g} laps", "time": f"{self.limit:g} min"}[self.mode]
         for key, value in [("car", d["car"]), ("track", d["track"]),   # constant values: written once
                            ("session", SESSIONS.get(d["session"], "")),
-                           ("ballast_kg", f"{d['ballast']:.0f}"), ("mode", mode),
+                           ("ballast_kg", f"{d['ballast']:.0f}"), ("tank_l", f"{d['capacity']:.0f}" if 20 < d["capacity"] < 200 else ""), ("mode", mode),
                            ("started", f"{datetime.now():%Y-%m-%d %H:%M:%S}")]:
             self.writer.writerow([f"# {key}", value])
         self.writer.writerow(self.COLUMNS)
         self.meta = (d["car"], d["track"], d["session"])
+        self.stats, self.n = [[1e9, -1e9, 0.0] for _ in range(8)], 0
         self.t0 = clock
+
+    def summary(self):   # [(min, max, avg)] x 8 for the current recording
+        return [(a, b, c / self.n) for a, b, c in self.stats] if self.n else None
 
     def stop(self):
         self.armed = False
@@ -488,7 +652,10 @@ class Recorder:
             air, road = d["air_road"]
             self.writer.writerow([f"{clock - self.t0:.2f}", d["laps"] + 1,
                                   d["last_ms"] if d["laps"] > 0 else "",
-                                  *(f"{v:.2f}" for v in (*d["psi"], *d["core"], air, road))])
+                                  *(f"{v:.2f}" for v in (*d["psi"], *d["core"], air, road, d["fuel"])), d["in_pit"]])
+            self.n += 1
+            for st, v in zip(self.stats, (*d["psi"], *d["core"])):
+                st[0], st[1], st[2] = min(st[0], v), max(st[1], v), st[2] + v
             self.file.flush()
         if crossed:
             self.laps_done += 1
@@ -510,6 +677,7 @@ class App:
         self.acc, self.hist = ACC(), History()
         self.last = self.prev_laps = None
         self.last_store = -1.0
+        self.session_views, self.fuel_line, self.pit_seen = [], None, False
         self.rec = Recorder(os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings"))
         root.protocol("WM_DELETE_WINDOW", lambda: (self.rec.stop(), root.destroy()))
         side = tk.Frame(root, bg=PANEL, width=190)
@@ -586,6 +754,12 @@ class App:
                 h.laps[-1][2] = d["last_ms"]   # lap time arrives a moment after the crossing
             crossed = self.prev_laps is not None and d["laps"] > self.prev_laps
             self.prev_laps = d["laps"]
+            if crossed:   # fuel burnt over the lap just completed
+                if self.fuel_line is not None:
+                    used = self.fuel_line - d["fuel"]
+                    h.fuel_laps.append([d["laps"], None if self.pit_seen or used <= 0 else used, d["fuel"]])
+                self.fuel_line, self.pit_seen = d["fuel"], False
+            self.pit_seen = self.pit_seen or d["in_pit"] > 0
             stored = h.clock - self.last_store >= STORE_EVERY
             if stored:
                 self.last_store = h.clock
@@ -597,6 +771,14 @@ class App:
             self.last = None
         self.update_recording_ui(h.clock, live)
         self.pages[self.current].update_view(d)
+
+    def load_session(self, path):   # one file, shown by every Sessions tab
+        try:
+            session = Session(path)
+        except Exception as e:
+            return messagebox.showerror("Session", f"Could not read {os.path.basename(path)}:\n{e}")
+        for view in self.session_views:
+            view.set_session(session)
 
     def begin(self, mode, limit=0):
         d = self.acc.read()
