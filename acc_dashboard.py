@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import struct
+import sys
 import time
 import tkinter as tk
 from collections import deque
@@ -46,18 +47,21 @@ WINDOW_S = 300        # seconds of history shown
 STORE_EVERY = 0.2     # seconds between stored points
 TICK_MS = 100         # read + redraw rate
 APP_NAME, VERSION, DEVELOPER, BUILD_DATE = "ACC Live Dashboard", "0.1", "Luca Maggiolo", "2026-12-12"
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(BASE_DIR, "assets")   # put icon.png here (any square PNG; it is scaled to about 96 px)
+# Next to the script (or next to the .exe once built): recordings/ and an optional assets/icon.png to override.
+BASE_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+BUNDLED = os.path.join(getattr(sys, "_MEIPASS", BASE_DIR), "assets")   # copy packed inside the .exe
 LIVE = 2              # ACC status: 0 off, 1 replay, 2 live, 3 pause
 
 
-def load_icon(size=96):
-    try:
-        img = tk.PhotoImage(file=os.path.join(ASSETS, "icon.png"))
-        f = max(1, round(max(img.width(), img.height()) / size))
-        return img.subsample(f) if f > 1 else img
-    except Exception:   # missing or unreadable: the sidebar shows a text title instead
-        return None
+def load_icon(size=96):   # any square PNG; assets/icon.png next to the program wins over the bundled one
+    for folder in (os.path.join(BASE_DIR, "assets"), BUNDLED):
+        try:
+            img = tk.PhotoImage(file=os.path.join(folder, "icon.png"))
+            f = max(1, round(max(img.width(), img.height()) / size))
+            return img.subsample(f) if f > 1 else img
+        except Exception:
+            continue
+    return None   # missing or unreadable: the sidebar shows a text title instead
 
 
 def lap_time(ms):
