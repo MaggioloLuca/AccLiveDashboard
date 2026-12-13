@@ -1075,10 +1075,25 @@ class DashboardPage(tk.Frame):
     LABELS = {"practice": "PRACTICE", "quali": "QUALIFYING", "race": "RACE"}
     ALL = "All drivers"
     VIEWS = ("All laps", "Valid only", "Standings")
-    COLS = [("LAP", 4), ("#", 4), ("DRIVER", 16), ("CAR", 24), ("LAP TIME", 8), ("S1", 6), ("S2", 6), ("S3", 6),
-            ("GAP", 7), ("S1", 7), ("S2", 7), ("S3", 7), ("AIR", 3), ("TRK", 3), ("GRIP", 8)]
-    FONT = ("Consolas", 10)
-    HEAD = "".join(f"{name:<{w}} " for name, w in COLS)
+    COLS = [("LAP", 4), ("#", 5), ("DRIVER", 16), ("CAR", 22), ("LAP TIME", 10), ("S1", 9), ("S2", 9), ("S3", 9),
+            ("GAP", 9), ("S1", 9), ("S2", 9), ("S3", 9), ("AIR", 4), ("TRK", 4), ("GRIP", 8)]
+    DIVS = {3, 7, 11}   # a vertical rule follows these columns: [who] | [times] | [gaps] | [conditions]
+    GROUPS = [(0, 3, ""), (4, 7, "TIMES"), (8, 11, "GAP TO FASTEST"), (12, 14, "CONDITIONS")]
+    FONT = ("Consolas", 11)
+
+    @classmethod
+    def header_segs(cls):   # [(text, tag)] for the group row and the column-name row
+        groups, names = [], []
+        for a, b, label in cls.GROUPS:
+            span = sum(cls.COLS[i][1] + 1 for i in range(a, b + 1))
+            groups.append((f"{label:<{span}}", "grp"))
+            if b in cls.DIVS:
+                groups.append(("│ ", "div"))
+        for i, (name, w) in enumerate(cls.COLS):
+            names.append((f"{name:<{w}} ", "col"))
+            if i in cls.DIVS:
+                names.append(("│ ", "div"))
+        return groups, names
 
     @staticmethod
     def pad(text, width):   # every cell is cut or padded to its column width, so rows can never drift
@@ -1091,6 +1106,8 @@ class DashboardPage(tk.Frame):
         top.pack(fill="x", pady=(0, 8))
         self.heading = tk.Label(top, text="Waiting for a session...", bg=BG, fg=FG, font=("Segoe UI", 14, "bold"))
         self.heading.pack(side="left")
+        self.pane_btn = button(top, "Drivers ▸", "#2a303a", self.toggle_pane, padx=10, pady=4)
+        self.pane_btn.pack(side="left", padx=16)
         self.guide_btn = button(top, "Broadcasting", ACCENT, self.open_guide, padx=12, pady=4)
         self.guide_btn.pack(side="right")
         self.guide_shown = True
@@ -1108,7 +1125,7 @@ class DashboardPage(tk.Frame):
                          highlightthickness=0, font=("Segoe UI", 10, "bold"), width=28, anchor="w")
         self.menu["menu"].config(bg=CARD, fg=FG, bd=0)
         self.menu.pack(side="right")
-        left = tk.Frame(self, bg=CARD, width=330)
+        self.pane = left = tk.Frame(self, bg=CARD, width=330)
         left.pack(side="left", fill="y", padx=(0, 10))
         left.pack_propagate(False)
         tk.Label(left, text="DRIVERS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
@@ -1117,16 +1134,25 @@ class DashboardPage(tk.Frame):
                                   font=("Consolas", 10))
         self.drivers.pack(fill="both", expand=True, padx=8, pady=(0, 10))
         self.drivers.bind("<<ListboxSelect>>", self.pick)
-        card = tk.Frame(self, bg=CARD)
+        self.card = card = tk.Frame(self, bg=CARD)
         card.pack(side="left", fill="both", expand=True)
-        self.head = tk.Text(card, bg=CARD, fg=DIM, bd=0, highlightthickness=0, height=1, wrap="none",
-                            font=(*self.FONT[:1], self.FONT[1], "bold"), cursor="arrow")
+        self.pane_open = False
+        self.pane.pack_forget()   # collapsed: the table gets the full width
+        self.head = tk.Text(card, bg=CARD, fg=DIM, bd=0, highlightthickness=0, height=2, wrap="none",
+                            font=(self.FONT[0], self.FONT[1], "bold"), cursor="arrow", spacing1=1, spacing3=2)
         self.head.pack(fill="x", padx=12, pady=(10, 4))
-        self.head.insert("end", self.HEAD)
+        self.head.tag_configure("grp", foreground=ACCENT)
+        self.head.tag_configure("col", foreground="#aeb6c2")
+        self.head.tag_configure("div", foreground="#3a4250")
+        groups, names = self.header_segs()
+        for line in (groups, names):
+            for text, tag in line:
+                self.head.insert("end", text, tag)
+            self.head.insert("end", "\n" if line is groups else "")
         self.head.config(state="disabled")
         self.text = tk.Text(card, bg=CARD, fg=FG, bd=0, highlightthickness=0, font=self.FONT,
                             state="disabled", wrap="none", cursor="arrow",
-                            xscrollcommand=self.scrolled)
+                            spacing1=3, spacing3=3, xscrollcommand=self.scrolled)
         self.text.pack(fill="both", expand=True, padx=12, pady=(0, 2))
         self.hbar = tk.Scrollbar(card, orient="horizontal", command=self.xview)   # only matters on narrow windows
         self.hbar_shown = False   # starts hidden (not packed)
@@ -1134,6 +1160,8 @@ class DashboardPage(tk.Frame):
         self.text.tag_configure("inv", foreground="#ff5c6c")
         self.text.tag_configure("best", foreground="#c77dff", font=bold)
         self.text.tag_configure("fast", foreground=LAP, font=bold)
+        self.text.tag_configure("zebra", background="#232a34")   # alternate rows
+        self.text.tag_configure("div", foreground="#3a4250")
         self.text.tag_configure("gpos", foreground="#ff5c6c")
         self.text.tag_configure("gneg", foreground="#3ddc97")
         self.text.tag_configure("dim", foreground=DIM)
@@ -1149,6 +1177,14 @@ class DashboardPage(tk.Frame):
         if needed != self.hbar_shown:
             self.hbar_shown = needed
             self.hbar.pack(fill="x", padx=12, pady=(0, 8)) if needed else self.hbar.pack_forget()
+
+    def toggle_pane(self):
+        self.pane_open = not self.pane_open
+        if self.pane_open:
+            self.pane.pack(side="left", fill="y", padx=(0, 10), before=self.card)
+        else:
+            self.pane.pack_forget()
+        self.pane_btn.config(text="◂ Drivers" if self.pane_open else "Drivers ▸")
 
     def open_guide(self):
         if self.guide is not None and self.guide.winfo_exists():
@@ -1256,13 +1292,17 @@ class DashboardPage(tk.Frame):
         self.text.delete("1.0", "end")
         if not rows:
             self.text.insert("end", note, "dim")
+        stripe = 0
         for l in rows:
             if isinstance(l, str):   # separator line in the standings
                 self.text.insert("end", l + "\n", "dim")
+                stripe = 0
                 continue
+            extra = ("zebra",) if stripe % 2 else ()
+            stripe += 1
             for text, tag in self.line(l, marks):
-                self.text.insert("end", text, tag)
-            self.text.insert("end", "\n")
+                self.text.insert("end", text, (tag, *extra) if tag else extra)
+            self.text.insert("end", "\n", extra)
         self.text.config(state="disabled")
 
     def line(self, l, marks):
@@ -1290,7 +1330,11 @@ class DashboardPage(tk.Frame):
         cells += [(gap(l["ms"], best), gtag(l["ms"], best))]
         cells += [(gap(v, sbest[k]), gtag(v, sbest[k])) for k, v in enumerate(l["splits"])]
         cells += [(l["air"], bad), (l["road"], bad), (l["grip"], bad)]
-        segs = [(self.pad(text, w), tg) for (text, tg), (_, w) in zip(cells, self.COLS)]
+        segs = []
+        for i, ((text, tg), (_, w)) in enumerate(zip(cells, self.COLS)):
+            segs.append((self.pad(text, w), tg))
+            if i in self.DIVS:
+                segs.append(("│ ", "div"))
         if l["out"] or l["inl"]:
             segs.append(("out" if l["out"] else "in", "dim"))
         return segs
@@ -1383,7 +1427,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
-        root.geometry("1440x760")
+        root.geometry("1500x780")
         root.minsize(900, 520)
         root.configure(bg=BG)
         self.acc, self.hist = ACC(), History()
