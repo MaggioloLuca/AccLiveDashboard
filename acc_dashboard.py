@@ -1,10 +1,13 @@
 """ACC live dashboard. Windows, no extra packages:  python acc_dashboard.py"""
 import bisect
 import csv
+import json
 import math
 import ctypes
 import mmap
 import os
+import shutil
+import socket
 import struct
 import time
 import tkinter as tk
@@ -42,6 +45,154 @@ WINDOW_S = 300        # seconds of history shown
 STORE_EVERY = 0.2     # seconds between stored points
 TICK_MS = 100         # read + redraw rate
 APP_NAME, VERSION, DEVELOPER, BUILD_DATE = "ACC Live Dashboard", "0.1", "Luca Maggiolo", "2026-12-12"
+ICON_B64 = (
+    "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"
+    "WpsgvvHx8rlAyIDrGmNZUuI4Djff/CdmzJhRUbAfZMVorT+SeAhWwQ81U13XJRwOk0gkcByHVatW0dHRgeM41NXVMXLkSOrq6jZp"
+    "vgaiCaA+lSARi7Cuq5e+vn7u+MttHlOlxDUm8JTDPi338BHXQcle1ibEnwauFV59ByempDW9LsXC7n6UlMy74w5OO+00DjvscPr7"
+    "+zdJrMCOD4fDG03nD5PrruuSTqe3ulyvJn4qlaKjo4ObbrqJefPm8dabb5LOeP5UOBymra2NGTNmcM455zBt2jSKxSKO42wkYh2t"
+    "EcCOY7Zj3l13c/+99yCltwBkWizGK8WiKhrjGK8+0m/wKvSqzc2AYHocBBwjhXBdY6zvbT+C748dyfgnXmFlyYNBrr76ag49dOYm"
+    "iWSMJpVK8fhjjzF//nwymUywMPJDt0gkwmemf4ZjjzuOUqn0kZi3pb5FKpXitttu46KLLmLVqlUbXVMul1m+fDnLly9nzpw5nHvu"
+    "ufziF78gGo1SLpcHMSHAqV3X5bfX/Lpyvs2yuH7YMK7r6+Oavj5Lemv7ZwP7A09uzmsO7ny/FBgB9i7JmEkfMtWYWfuZ63bevhKV"
+    "klKaBQ88aPr602b1mrVm7bp2s3Zdu1m1eo3JZHPmqqt+tcU5PJvav/zlrwy695q160xnV7fZc88plWv2O+oE8+Wf/cZ8+We/Mfsd"
+    "dULl/NSpU41t2yabzZpcLlfZ0+m0McaYSy+9dBBGFBwnLWVqrSr8SSlj+dG1/fbbz6xfv94Ui0WTyWQq98xkMsZ1XfP0008bIYSR"
+    "/vU/aWoyb4wZY54bNcrsGA4bwPZXId+zYRxGVv3XeO/xOlQgjAHrP0YPJ2UpMmWbk1sbGR2LeMat1tz+178SDocrS3qMMUQiEVav"
+    "Xs2PfnSJN71CoS2RO95SIiEQvuP0+99fzzPPPEMymWQgZPDxxc4NN9zAD3/4Q0KWBUKgHYez25pZMGUir+67G69Pn8z8HbfnP2rr"
+    "GOl7xdFwmEWLFnHKKadUFpRUzygpJbfcckulYsvYRJTTR7XQ4zgkpeSMmpqA4AaveswOVTHxiggKGHC8gJBrjNMaDlnHNddTdF1c"
+    "oC4c4tTWRn6+fC0CmD//ftavv4RoNOotwvMZ8N57y8hms54F4bp8fngTMekV0hMbiSvoyxTRxqCARwsF+n1d8Prrr3HQQQd9bDGk"
+    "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"
+)   # sidebar icon (96x96 PNG)
 LIVE = 2              # ACC status: 0 off, 1 replay, 2 live, 3 pause
 
 
@@ -615,7 +766,486 @@ class FuelPage(TabbedPage):
     title, LIVE, SESSIONS = "Fuel", FuelLive, FuelSession
 
 
-PAGES = [TyresPage, FuelPage]   # add new pages here (class with .title and update_view(d), built as cls(body, app))
+class Reader:
+    """Little-endian reader for the ACC broadcasting UDP protocol."""
+    def __init__(self, data):
+        self.b, self.p = data, 0
+
+    def u(self, fmt):
+        v = struct.unpack_from("<" + fmt, self.b, self.p)
+        self.p += struct.calcsize("<" + fmt)
+        return v if len(v) > 1 else v[0]
+
+    def s(self):
+        n = self.u("H")
+        text = self.b[self.p:self.p + n].decode("utf-8", "replace")
+        self.p += n
+        return text
+
+
+NO_TIME = 2 ** 31 - 1
+
+
+def read_lap(r):
+    ms, _car, _drv, n = r.u("iHHB")
+    splits = [r.u("i") for _ in range(n)]
+    inv, ok, out, inl = r.u("BBBB")
+    splits = ([None if v == NO_TIME else v for v in splits] + [None] * 3)[:3]
+    return dict(ms=None if ms == NO_TIME else ms, splits=splits, invalid=bool(inv), ok=bool(ok),
+                out=bool(out), inl=bool(inl))
+
+
+CARS = {0: "Porsche 991 GT3 R", 1: "Mercedes-AMG GT3", 2: "Ferrari 488 GT3", 3: "Audi R8 LMS",
+        4: "Lamborghini Huracan GT3", 5: "McLaren 650S GT3", 6: "Nissan GT-R GT3 2018", 7: "BMW M6 GT3",
+        8: "Bentley Continental GT3", 9: "Porsche 991 II GT3 Cup", 10: "Nissan GT-R GT3 2015",
+        11: "Bentley Continental GT3 15", 12: "Aston Martin V12 GT3", 13: "Lamborghini Gallardo R-EX",
+        14: "Jaguar G3", 15: "Lexus RC F GT3", 16: "Lamborghini Huracan GT3 Evo", 17: "Honda NSX GT3",
+        18: "Lamborghini Super Trofeo", 19: "Audi R8 LMS Evo", 20: "Aston Martin V8 GT3", 21: "Honda NSX GT3 Evo",
+        22: "McLaren 720S GT3", 23: "Porsche 911 II GT3 R", 24: "Ferrari 488 GT3 Evo", 25: "Mercedes-AMG GT3 2020",
+        26: "Ferrari 488 Challenge Evo", 27: "BMW M2 CS Racing", 28: "Porsche 992 GT3 Cup",
+        29: "Lamborghini ST Evo2", 30: "BMW M4 GT3", 31: "Audi R8 LMS Evo II", 32: "Ferrari 296 GT3",
+        33: "Lamborghini Huracan GT3 Evo2", 34: "Porsche 992 GT3 R", 35: "McLaren 720S GT3 Evo",
+        36: "Ford Mustang GT3", 50: "Alpine A110 GT4", 51: "Aston Martin Vantage GT4", 52: "Audi R8 LMS GT4",
+        53: "BMW M4 GT4", 55: "Chevrolet Camaro GT4", 56: "Ginetta G55 GT4", 57: "KTM X-Bow GT4",
+        58: "Maserati MC GT4", 59: "McLaren 570S GT4", 60: "Mercedes-AMG GT4", 61: "Porsche 718 Cayman GT4",
+        80: "Audi R8 LMS GT2", 82: "KTM X-Bow GT2", 83: "Maserati MC20 GT2", 84: "Mercedes-AMG GT2",
+        85: "Porsche 911 GT2 RS CS Evo", 86: "Porsche 935"}
+
+
+def car_category(model):
+    return "GT4" if 50 <= model <= 61 else "GT2" if 80 <= model <= 86 else \
+        "Cup" if model in (9, 18, 26, 27, 28, 29) else "GT3"
+
+
+class Broadcast:
+    """ACC broadcasting UDP client: entry list + the laps (with sectors) of every car."""
+    def __init__(self):
+        self.path, cfg = self.config_path(), {}
+        try:
+            raw = open(self.path, "rb").read()
+            cfg = json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
+            self.found = True
+        except Exception:
+            self.found = False
+        port = int(cfg.get("updListenerPort", cfg.get("udpListenerPort", 0)) or 0)   # ACC spells it "upd"
+        self.port, self.listening, self.refused = port, None, ""
+        self.addr = ("127.0.0.1", port or 9000)
+        self.pw, self.cpw = cfg.get("connectionPassword", "asd"), cfg.get("commandPassword", "")
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+        self.sock.bind(("", 0))
+        self.conn, self.last_rx, self.last_try = None, 0.0, 0.0
+        self.status = (f"waiting for ACC (port {port})" if port else
+                       "broadcasting is not set up (broadcasting.json)")
+        self.entries, self.cars, self.laps = {}, {}, []
+        self.session_key = self.session_type = self.player = None
+        self.air = self.road = self.version = 0
+        self.grip = "--"
+
+    @staticmethod
+    def config_path():
+        docs = os.path.join(os.path.expanduser("~"), "Documents")
+        try:   # the real Documents folder (handles OneDrive / renamed folders)
+            buf = ctypes.create_unicode_buffer(260)
+            ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf)
+            docs = buf.value or docs
+        except Exception:
+            pass
+        return os.path.join(docs, "Assetto Corsa Competizione", "Config", "broadcasting.json")
+
+    def setup(self):   # write ACC's broadcasting config (UTF-16 with BOM, like ACC's own files)
+        text = '{\r\n"updListenerPort": 9000,\r\n"connectionPassword": "asd",\r\n"commandPassword": ""\r\n}'
+        if not messagebox.askyesno("Broadcasting setup", "Write ACC's broadcasting settings (port 9000, password "
+                                   f"'asd') to:\n\n{self.path}\n\nAn existing file is saved as .bak first."):
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if os.path.exists(self.path):
+                shutil.copyfile(self.path, self.path + ".bak")
+            with open(self.path, "wb") as f:
+                f.write(b"\xff\xfe" + text.encode("utf-16-le"))
+        except OSError as e:
+            return messagebox.showerror("Broadcasting setup", f"Could not write the file:\n{e}")
+        self.addr, self.pw, self.cpw, self.status = ("127.0.0.1", 9000), "asd", "", "restart ACC to apply"
+        self.found, self.port, self.listening, self.refused = True, 9000, None, ""
+        messagebox.showinfo("Broadcasting setup", "Done. Now restart ACC (it only reads this file at startup).")
+
+    def send(self, payload):
+        try:
+            self.sock.sendto(payload, self.addr)
+        except OSError:
+            pass
+
+    def register(self):
+        s = lambda t: struct.pack("<H", len(t.encode())) + t.encode()
+        self.send(struct.pack("<BB", 1, 4) + s(APP_NAME) + s(self.pw) + struct.pack("<i", 250) + s(self.cpw))
+
+    def poll(self):
+        now = time.monotonic()
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(65535)
+            except ConnectionResetError:   # Windows: nothing is listening on that UDP port
+                self.listening = False
+                break
+            except OSError:   # nothing waiting
+                break
+            self.last_rx, self.listening = now, True
+            try:
+                self.handle(Reader(data), now)
+            except Exception:
+                pass
+        if now - self.last_rx > 3 and now - self.last_try > 3:   # (re)connect
+            self.conn, self.last_try = None, now
+            if self.status == "connected":
+                self.status = "connection lost, retrying"
+            self.register()
+
+    def close(self):
+        if self.conn is not None:
+            self.send(struct.pack("<Bi", 9, self.conn))
+
+    def handle(self, r, now):
+        kind = r.u("B")
+        if kind == 1:   # registration result
+            conn, ok, _ro = r.u("iBB")
+            if ok:
+                self.conn, self.status, self.refused = conn, "connected", ""
+                self.send(struct.pack("<Bi", 10, conn))
+            else:
+                self.conn, self.refused = None, r.s() or "wrong password"
+        elif kind == 2:
+            self.realtime(r)
+        elif kind == 3:
+            self.car_update(r, now)
+        elif kind == 6:   # entry list car
+            cid, model, team, num = r.u("H"), r.u("B"), r.s(), r.u("i")
+            r.u("BBH")
+            drivers = []
+            for _ in range(r.u("B")):
+                first, last, short = r.s(), r.s(), r.s()
+                r.u("BH")
+                drivers.append((first, last, short))
+            self.entries[cid] = dict(model=model, team=team, num=num, drivers=drivers)
+            self.version += 1
+
+    def realtime(self, r):
+        event, session, stype, _phase = r.u("HHBB")
+        self.player = r.u("ffI")[2]   # focused car = yours in a normal session
+        r.s(), r.s(), r.s()
+        if r.u("B"):
+            r.u("ff")
+        r.u("f")
+        self.air, self.road = r.u("bb")
+        key = (event, session)
+        r.u("BBB")   # clouds / rain / wetness (unused)
+        if key != self.session_key:   # new session: start a fresh lap list
+            self.session_key, self.cars, self.laps = key, {}, []
+            self.version += 1
+            if self.conn is not None:
+                self.send(struct.pack("<Bi", 10, self.conn))
+        if stype != self.session_type:
+            self.session_type = stype
+            self.version += 1
+
+    def car_update(self, r, now):
+        cid, did = r.u("H"), r.u("H")
+        r.u("Bb")
+        r.u("fff")
+        r.u("B")
+        r.u("HHHH")
+        r.u("f")
+        laps = r.u("H")
+        r.u("i")
+        read_lap(r)
+        last = read_lap(r)
+        c = self.cars.setdefault(cid, dict(laps=laps, pending=None, last_ms=None, driver=did))
+        c["driver"] = did
+        if laps > c["laps"]:
+            c["pending"] = (laps, now)
+        c["laps"] = laps
+        if c["pending"]:
+            n, t0 = c["pending"]
+            if last["ms"] is not None and (last["ms"] != c["last_ms"] or now - t0 > 1.5):   # lap time has arrived
+                c["pending"], c["last_ms"] = None, last["ms"]
+                self.laps.append(dict(car=cid, driver=did, n=n, ms=last["ms"], splits=last["splits"],
+                                      invalid=last["invalid"], ok=last["ok"], out=last["out"], inl=last["inl"],
+                                      air=self.air, road=self.road, grip=self.grip))
+                self.version += 1
+            elif now - t0 > 4:
+                c["pending"] = None
+
+    def name(self, cid, did=None):
+        e = self.entries.get(cid)
+        if not e or not e["drivers"]:
+            return f"Car {cid}"
+        did = self.cars.get(cid, {}).get("driver", 0) if did is None else did
+        d = e["drivers"][min(did, len(e["drivers"]) - 1)]
+        return d[1] or d[0] or f"Car {cid}"
+
+
+def sec(ms):
+    return "--" if ms is None else f"{ms / 1000:.3f}"
+
+
+class BroadcastGuide(tk.Toplevel):
+    """Step-by-step setup window with a live checklist of what works and what doesn't."""
+    STEPS = [("Write the settings file", "Creates ACC's broadcasting.json (port 9000, password asd).", "Write file"),
+             ("Restart ACC", "ACC only reads the file when it starts.", None),
+             ("Start or join a session", "Practice or qualifying, on track or in the pits (not in the menus).", None),
+             ("Check the status below", "Every line turns green once ACC answers.", None)]
+    CHECKS = ("Settings file", "Broadcasting enabled", "ACC listening", "Connected")
+
+    def __init__(self, master, bc):
+        super().__init__(master)
+        self.bc = bc
+        self.title("Broadcasting setup")
+        self.configure(bg=CARD)
+        self.resizable(False, False)
+        self.transient(master.winfo_toplevel())
+        tk.Label(self, text="Broadcasting setup", bg=CARD, fg=FG, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
+        tk.Label(self, text="Needed to see the other drivers' laps. Follow the steps in order.", bg=CARD,
+                 fg=DIM, font=("Segoe UI", 10)).pack(anchor="w", padx=24, pady=(0, 12))
+        for n, (title, desc, action) in enumerate(self.STEPS, 1):
+            row = tk.Frame(self, bg=CARD)
+            row.pack(fill="x", padx=24, pady=4)
+            tk.Label(row, text=str(n), width=2, bg=ACCENT, fg="white", font=("Segoe UI", 10, "bold")).pack(side="left", anchor="n", padx=(0, 12))
+            col = tk.Frame(row, bg=CARD)
+            col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=title, bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 11, "bold")).pack(fill="x")
+            tk.Label(col, text=desc, bg=CARD, fg=DIM, anchor="w", justify="left", wraplength=330,
+                     font=("Segoe UI", 9)).pack(fill="x")
+            if action:
+                button(row, action, ACCENT, self.write, padx=10, pady=3).pack(side="right", anchor="n", padx=(10, 0))
+        tk.Label(self, text="STATUS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=24, pady=(16, 4))
+        box = tk.Frame(self, bg="#11151a")
+        box.pack(fill="x", padx=24)
+        self.rows = []
+        for title in self.CHECKS:
+            row = tk.Frame(box, bg="#11151a")
+            row.pack(fill="x", padx=12, pady=5)
+            dot = tk.Label(row, text="●", bg="#11151a", fg=DIM, font=("Segoe UI", 12))
+            dot.pack(side="left", anchor="n", padx=(0, 10))
+            col = tk.Frame(row, bg="#11151a")
+            col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=title, bg="#11151a", fg=FG, anchor="w", font=("Segoe UI", 10, "bold")).pack(fill="x")
+            detail = tk.Label(col, bg="#11151a", fg=DIM, anchor="w", justify="left", wraplength=390, font=("Segoe UI", 9))
+            detail.pack(fill="x")
+            self.rows.append((dot, detail))
+        foot = tk.Frame(self, bg=CARD)
+        foot.pack(fill="x", padx=24, pady=(14, 20))
+        button(foot, "Close", "#2a303a", self.destroy, padx=16, pady=4).pack(side="right")
+        button(foot, "Open config folder", "#2a303a", self.open_folder, padx=12, pady=4).pack(side="right", padx=8)
+        self.update_idletasks()
+        top = master.winfo_toplevel()
+        self.geometry(f"+{top.winfo_x() + (top.winfo_width() - self.winfo_width()) // 2}"
+                      f"+{top.winfo_y() + (top.winfo_height() - self.winfo_height()) // 3}")
+        self.refresh()
+
+    def write(self):
+        self.bc.setup()
+        self.refresh()
+
+    def open_folder(self):
+        folder = os.path.dirname(self.bc.path)
+        os.makedirs(folder, exist_ok=True)
+        os.startfile(folder)
+
+    def refresh(self):
+        if not self.winfo_exists():
+            return
+        bc, port = self.bc, self.bc.addr[1]
+        checks = [
+            (bc.found, f"Found: {bc.path}" if bc.found else f"Not found: {bc.path}. Use step 1."),
+            (bc.port > 0, f"Port {bc.port} is set." if bc.port > 0 else "No port set in the file. Use step 1."),
+            (bc.listening, {True: f"ACC answers on port {port}.", None: "Checking..."}.get(bc.listening,
+             f"Nothing answers on port {port}. ACC is closed, or it started before the file was written: restart ACC.")),
+            (bc.conn is not None, "Connected: lap data is coming in." if bc.conn is not None else
+             f"ACC refused the connection ({bc.refused}). The password in the file must be 'asd': use step 1."
+             if bc.refused else "Not connected yet.")]
+        for (dot, detail), (state, text) in zip(self.rows, checks):
+            dot.config(fg="#3ddc97" if state else "#ff5c6c" if state is False else DIM)
+            detail.config(text=text)
+        self.after(500, self.refresh)
+
+
+class DashboardPage(tk.Frame):
+    title = "Dashboard"
+    KINDS = {0: "practice", 11: "practice", 12: "practice", 4: "quali", 9: "quali", 13: "quali", 10: "race"}
+    LABELS = {"practice": "PRACTICE", "quali": "QUALIFYING", "race": "RACE"}
+    ALL = "All drivers"
+    HEAD = (f"{'LAP':>3}  {'#':>3}  {'DRIVER':<18} {'TIME':>9}  {'S1':>8} {'S2':>8} {'S3':>8}  "
+            f"{'AIR':>3} {'TRK':>3}  GRIP")
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=BG)
+        self.bc, self.kind, self.sig, self.sel, self.ids, self.guide = app.bc, None, None, None, [], None
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill="x", pady=(0, 8))
+        self.heading = tk.Label(top, text="Waiting for a session...", bg=BG, fg=FG, font=("Segoe UI", 14, "bold"))
+        self.heading.pack(side="left")
+        self.guide_btn = button(top, "Broadcasting", ACCENT, self.open_guide, padx=12, pady=4)
+        self.guide_btn.pack(side="right")
+        self.guide_shown = True
+        self.dot = tk.Label(top, text="●", bg=BG, fg="#ff5c6c", font=("Segoe UI", 12))   # connection state
+        self.dot.pack(side="right", padx=(0, 6))
+        self.valid = tk.BooleanVar(self)   # True = only valid laps
+        pill = tk.Frame(top, bg="#2a303a")
+        pill.pack(side="right", padx=16)
+        self.pills = {}
+        for flag, text in ((False, "All laps"), (True, "Valid only")):
+            lbl = tk.Label(pill, text=text, padx=12, pady=4, cursor="hand2", font=("Segoe UI", 10, "bold"))
+            lbl.pack(side="left", padx=1, pady=1)
+            lbl.bind("<Button-1>", lambda e, f=flag: self.set_valid(f))
+            self.pills[flag] = lbl
+        self.paint_pills()
+        self.driver = tk.StringVar(value=self.ALL)
+        self.menu = tk.OptionMenu(top, self.driver, self.ALL)
+        self.menu.config(bg="#2a303a", fg=FG, activebackground=ACCENT, activeforeground="white", bd=0,
+                         highlightthickness=0, font=("Segoe UI", 10, "bold"), width=28, anchor="w")
+        self.menu["menu"].config(bg=CARD, fg=FG, bd=0)
+        self.menu.pack(side="right")
+        left = tk.Frame(self, bg=CARD, width=360)
+        left.pack(side="left", fill="y", padx=(0, 10))
+        left.pack_propagate(False)
+        tk.Label(left, text="DRIVERS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        self.drivers = tk.Listbox(left, bg=CARD, fg=FG, bd=0, highlightthickness=0, activestyle="none",
+                                  selectbackground="#2a3b55", selectforeground=FG, exportselection=False,
+                                  font=("Consolas", 10))
+        self.drivers.pack(fill="both", expand=True, padx=8, pady=(0, 10))
+        self.drivers.bind("<<ListboxSelect>>", self.pick)
+        card = tk.Frame(self, bg=CARD)
+        card.pack(side="left", fill="both", expand=True)
+        tk.Label(card, text=self.HEAD, bg=CARD, fg=DIM, anchor="w",
+                 font=("Consolas", 11, "bold")).pack(fill="x", padx=12, pady=(10, 4))
+        self.text = tk.Text(card, bg=CARD, fg=FG, bd=0, highlightthickness=0, font=("Consolas", 11),
+                            state="disabled", wrap="none", cursor="arrow")
+        self.text.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.text.tag_configure("inv", foreground="#ff5c6c")
+        self.text.tag_configure("best", foreground="#c77dff", font=("Consolas", 11, "bold"))
+        self.text.tag_configure("fast", foreground=LAP, font=("Consolas", 11, "bold"))
+        self.text.tag_configure("dim", foreground=DIM)
+
+    def paint_pills(self):
+        for flag, lbl in self.pills.items():
+            on = flag == self.valid.get()
+            lbl.config(bg=ACCENT if on else "#2a303a", fg="white" if on else DIM)
+
+    def set_valid(self, flag):
+        self.valid.set(flag)
+        self.paint_pills()
+        self.refresh()
+
+    def open_guide(self):
+        if self.guide is not None and self.guide.winfo_exists():
+            return self.guide.lift()
+        self.guide = BroadcastGuide(self, self.bc)
+
+    def label(self, cid):
+        e = self.bc.entries[cid]
+        return f"#{e['num']}  {self.bc.name(cid)}  -  {CARS.get(e['model'], 'Car #' + str(e['model']))}"
+
+    def choose(self, cid):   # from the dropdown or the driver list
+        self.sel = cid
+        self.refresh()
+
+    def pick(self, _=None):
+        i = self.drivers.curselection()
+        if i:
+            self.choose(self.ids[i[0]])
+
+    def refresh(self):
+        self.sig = None
+        self.update_view(None)
+
+    def update_view(self, d):
+        bc = self.bc
+        ok = bc.conn is not None
+        self.dot.config(fg="#3ddc97" if ok else "#ff5c6c")
+        if ok == self.guide_shown:   # button only while setup is needed
+            self.guide_shown = not ok
+            self.guide_btn.pack(side="right", before=self.dot) if not ok else self.guide_btn.pack_forget()
+        kind = self.KINDS.get(bc.session_type)
+        if kind != self.kind:   # session identified: set the defaults for it
+            self.kind = kind
+            self.valid.set(kind == "quali")
+            self.paint_pills()
+            self.heading.config(text=self.LABELS.get(kind, "Waiting for a session..."))
+        sig = (bc.version, kind, self.valid.get(), self.sel)
+        if sig != self.sig:
+            self.sig = sig
+            self.render()
+
+    def render(self):
+        bc = self.bc
+        self.ids = sorted(bc.entries, key=lambda c: bc.entries[c]["num"])
+        if self.sel not in self.ids:
+            self.sel = None
+        menu = self.menu["menu"]
+        menu.delete(0, "end")
+        for name, cid in [(self.ALL, None)] + [(self.label(c), c) for c in self.ids]:
+            menu.add_command(label=name, command=lambda c=cid: self.choose(c))
+        self.driver.set(self.ALL if self.sel is None else self.label(self.sel))
+        self.drivers.delete(0, "end")
+        for c in self.ids:
+            e = bc.entries[c]
+            self.drivers.insert("end", f"{'▶' if c == bc.player else ' '} #{e['num']:<3} {bc.name(c)[:12]:<12} "
+                                       f"{CARS.get(e['model'], 'Car #' + str(e['model']))[:20]}")
+        if self.sel is not None:
+            self.drivers.selection_set(self.ids.index(self.sel))
+        pool = [l for l in bc.laps if not l["invalid"] and l["ok"] and l["ms"]]   # session-wide, valid laps only
+        best = min((l["ms"] for l in pool), default=None)
+        sbest = [min((l["splits"][k] for l in pool if l["splits"][k]), default=None) for k in range(3)]
+        junk = [l for l in bc.laps if l["invalid"] and l["ms"]]   # invalid laps: yellow only if faster than the valid best
+        ibest = min((l["ms"] for l in junk), default=None)
+        ibest = ibest if ibest is not None and (best is None or ibest < best) else None
+        isb = []
+        for k in range(3):
+            v = min((l["splits"][k] for l in junk if l["splits"][k]), default=None)
+            isb.append(v if v is not None and (sbest[k] is None or v < sbest[k]) else None)
+        marks = (best, sbest, ibest, isb)
+        rows = [l for l in reversed(bc.laps) if (not self.valid.get() or not l["invalid"])
+                and (self.sel is None or l["car"] == self.sel)]
+        if self.kind == "race":
+            rows, note = [], "Race view is coming in the next update."
+        elif self.kind is None:
+            rows, note = [], ("Connected, waiting for the session data..." if bc.conn is not None else
+                              "Not connected to ACC: click 'Broadcasting' (top right) for the setup steps.")
+        else:
+            note = "No laps yet."
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        if not rows:
+            self.text.insert("end", note, "dim")
+        for l in rows:
+            for text, tag in self.line(l, marks):
+                self.text.insert("end", text, tag)
+            self.text.insert("end", "\n")
+        self.text.config(state="disabled")
+
+    def line(self, l, marks):
+        best, sbest, ibest, isb = marks
+        bad = "inv" if l["invalid"] else None
+
+        def tag(value, top, itop):   # purple: best valid; yellow: invalid but faster than every valid one
+            if value is None:
+                return bad
+            if bad:
+                return "fast" if value == itop else bad
+            return "best" if l["ok"] and value == top else None
+        e = self.bc.entries.get(l["car"], {})
+        segs = [(f"{l['n']:>3}  ", bad), (f"{e.get('num', l['car']):>3}  ", bad),
+                (f"{self.bc.name(l['car'], l['driver'])[:18]:<18} ", bad),
+                (f"{lap_time(l['ms']) or '--':>9}  ", tag(l["ms"], best, ibest))]
+        for k, v in enumerate(l["splits"]):
+            segs.append((f"{sec(v):>8} ", tag(v, sbest[k], isb[k])))
+        segs.append((f" {l['air']:>3} {l['road']:>3}  {l['grip']:<8}", bad))
+        if l["out"] or l["inl"]:
+            segs.append((" out" if l["out"] else " in", "dim"))
+        return segs
+
+
+PAGES = [DashboardPage, TyresPage, FuelPage]   # add new pages here (class with .title and update_view(d), built as cls(body, app))
 
 
 class Recorder:
@@ -709,13 +1339,15 @@ class App:
         self.last = self.prev_laps = None
         self.last_store = -1.0
         self.session_views, self.fuel_line, self.pit_seen, self.prev_sector = [], None, False, None
+        self.bc = Broadcast()
         self.rec = Recorder(os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings"))
-        root.protocol("WM_DELETE_WINDOW", lambda: (self.rec.stop(), root.destroy()))
+        root.protocol("WM_DELETE_WINDOW", lambda: (self.rec.stop(), self.bc.close(), root.destroy()))
         side = tk.Frame(root, bg=PANEL, width=190)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        tk.Label(side, text="Dashboard", bg=PANEL, fg=FG,
-                 font=("Segoe UI", 14, "bold")).pack(pady=(20, 22))
+        self.logo = tk.PhotoImage(data=ICON_B64)
+        root.iconphoto(True, self.logo)
+        tk.Label(side, image=self.logo, bg=PANEL).pack(pady=(18, 16))
         main = tk.Frame(root, bg=BG)
         main.pack(side="left", fill="both", expand=True, padx=14, pady=12)
         head = tk.Frame(main, bg=BG)
@@ -774,6 +1406,8 @@ class App:
         self.root.after(TICK_MS, self.tick)
         d, h = self.acc.read(), self.hist
         live = d["status"] == LIVE
+        self.bc.grip = GRIPS[d["grip"]] if 0 <= d["grip"] < len(GRIPS) else "--"
+        self.bc.poll()
         if live:
             now = time.monotonic()
             if self.last is not None:
