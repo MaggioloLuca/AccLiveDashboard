@@ -1281,7 +1281,7 @@ class DashboardPage(tk.Frame):
         e = self.bc.entries.get(l["car"], {})
         cells = [(l["n"], bad), (e.get("num", l["car"]), bad), (self.bc.name(l["car"], l["driver"]), bad),
                  (CARS.get(e.get("model"), f"Car #{e.get('model', '?')}"), bad),
-                 (lap_time(l["ms"]) or "--", tag(l["ms"], best, ibest))]
+                 (lap_time(l["ms"] or 0) or "--", tag(l["ms"], best, ibest))]
         cells += [(sec(v), tag(v, sbest[k], isb[k])) for k, v in enumerate(l["splits"])]
         def gtag(value, ref):   # red: slower than the fastest valid time, green: faster
             if value is None or ref is None or value == ref:
