@@ -67,7 +67,8 @@ class ACC:
                     car=self.text(68), track=self.text(134), session=u("<i", self.gfx, 8)[0],
                     grip=u("<i", self.gfx, 1556)[0], ballast=u("<f", self.phys, 280)[0],
                     fuel=u("<f", self.phys, 12)[0], in_pit=u("<i", self.gfx, 160)[0],
-                    capacity=u("<f", self.stat, 416)[0])
+                    capacity=u("<f", self.stat, 416)[0],
+                    sector=u("<i", self.gfx, 164)[0], sector_ms=u("<i", self.gfx, 168)[0])
 
 
 class History:
@@ -77,6 +78,7 @@ class History:
         self.s = [deque(maxlen=n) for _ in NAMES]
         self.laps = []    # [time, lap number, lap time ms]
         self.fuel_laps = []   # [lap, litres used or None (pit lap), litres left]
+        self.sectors = []     # [time, sector just completed (1 or 2), sector time ms]
         self.clock = 0.0  # only advances while live
 
 
@@ -85,7 +87,7 @@ class Session:
     def __init__(self, path=None):
         self.name, self.meta, self.t, self.laps, self.clock = "", {}, [], [], 0
         self.s, self.lap, self.air, self.road = [[] for _ in range(8)], [], [], []
-        self.fuel, self.fuel_laps = [], []
+        self.fuel, self.fuel_laps, self.sectors = [], [], []
         if path:
             self.load(path)
 
@@ -111,6 +113,9 @@ class Session:
         self.clock = self.t[-1] if self.t else 0
         self.laps = [[self.t[i], self.lap[i] - 1, ms[min(i + 10, len(ms) - 1)]]   # lap time lands ~2 s later
                      for i in range(1, len(rows)) if self.lap[i] > self.lap[i - 1]]
+        sec, sms = [int(v) for v in col("sector")], [int(v) for v in col("last_sector_ms")]
+        self.sectors = [[self.t[i], sec[i], sms[min(i + 10, len(rows) - 1)]]
+                        for i in range(1, len(rows)) if sec[i] == sec[i - 1] + 1]
         self.fuel, pit = col("fuel_l"), col("in_pit")   # per-lap fuel, like the live tab
         base = self.fuel[0] if rows and self.meta.get("mode", "").endswith("laps") else None
         seen_pit = bool(rows) and pit[0] > 0
@@ -215,6 +220,11 @@ class Plot(tk.Canvas):
             for i in reversed(idx):
                 self.create_text(x, top + 10, text=NAMES[i], fill=COLORS[i], anchor="e", font=("Segoe UI", 9, "bold"))
                 x -= 52
+        for st, n, ms in h.sectors:   # sector boundaries (S1 | S2 | S3)
+            if st >= x0:
+                self.create_line(X(st), T, X(st), H - B, fill="#8a94a3", dash=(2, 4))
+                self.create_text(X(st) + 4, H - B - 4, anchor="sw", fill="#8a94a3", font=("Segoe UI", 9, "bold"),
+                                 text=f"S{n}\n{lap_time(ms)}")
         for lt, lap, ms in h.laps:   # start/finish line crossings
             if lt >= x0:
                 self.create_line(X(lt), T, X(lt), H - B, fill=LAP, dash=(4, 3), width=2)
@@ -591,7 +601,7 @@ PAGES = [TyresPage, FuelPage]   # add new pages here (class with .title and upda
 class Recorder:
     """Saves one CSV per recording. Modes: manual, laps (full laps), time (minutes of live driving)."""
     COLUMNS = (["time_s", "lap", "last_lap_ms"] + [f"psi_{w}" for w in WHEELS]
-               + [f"core_c_{w}" for w in WHEELS] + ["air_c", "track_c", "fuel_l", "in_pit"])
+               + [f"core_c_{w}" for w in WHEELS] + ["air_c", "track_c", "fuel_l", "in_pit", "sector", "last_sector_ms"])
 
     def __init__(self, folder):
         self.folder, self.file, self.mode, self.armed = folder, None, None, False
@@ -652,7 +662,8 @@ class Recorder:
             air, road = d["air_road"]
             self.writer.writerow([f"{clock - self.t0:.2f}", d["laps"] + 1,
                                   d["last_ms"] if d["laps"] > 0 else "",
-                                  *(f"{v:.2f}" for v in (*d["psi"], *d["core"], air, road, d["fuel"])), d["in_pit"]])
+                                  *(f"{v:.2f}" for v in (*d["psi"], *d["core"], air, road, d["fuel"])), d["in_pit"],
+                                  d["sector"], d["sector_ms"]])
             self.n += 1
             for st, v in zip(self.stats, (*d["psi"], *d["core"])):
                 st[0], st[1], st[2] = min(st[0], v), max(st[1], v), st[2] + v
@@ -677,7 +688,7 @@ class App:
         self.acc, self.hist = ACC(), History()
         self.last = self.prev_laps = None
         self.last_store = -1.0
-        self.session_views, self.fuel_line, self.pit_seen = [], None, False
+        self.session_views, self.fuel_line, self.pit_seen, self.prev_sector = [], None, False, None
         self.rec = Recorder(os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings"))
         root.protocol("WM_DELETE_WINDOW", lambda: (self.rec.stop(), root.destroy()))
         side = tk.Frame(root, bg=PANEL, width=190)
@@ -760,6 +771,12 @@ class App:
                     h.fuel_laps.append([d["laps"], None if self.pit_seen or used <= 0 else used, d["fuel"]])
                 self.fuel_line, self.pit_seen = d["fuel"], False
             self.pit_seen = self.pit_seen or d["in_pit"] > 0
+            sec = d["sector"]   # 0 = S1, 1 = S2, 2 = S3; the wrap back to 0 is the start/finish line
+            if self.prev_sector is not None and sec == self.prev_sector + 1:
+                h.sectors.append([h.clock, sec, d["sector_ms"]])
+            elif h.sectors and h.clock - h.sectors[-1][0] < 3 and d["sector_ms"] > 0:
+                h.sectors[-1][2] = d["sector_ms"]   # sector time arrives a moment after the crossing
+            self.prev_sector = sec
             stored = h.clock - self.last_store >= STORE_EVERY
             if stored:
                 self.last_store = h.clock
