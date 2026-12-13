@@ -7,9 +7,8 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-rem Keep an editable copy of the assets next to the exe: assets\icon.png there overrides the packed icon.
-if not exist "dist\assets" mkdir "dist\assets"
-copy /y "assets\icon.png" "dist\assets\icon.png" >nul
+rem Keep an editable copy of the assets next to the exe: assets\icon.png or icon.ico there overrides the packed icon.
+xcopy /y /e /i "assets" "dist\assets" >nul
 echo.
 echo Done: dist\ACC Live Dashboard.exe  (recordings are saved in dist\recordings)
 pause

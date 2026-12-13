@@ -1,5 +1,6 @@
 """ACC live dashboard. Windows, no extra packages:  python acc_dashboard.py"""
 import atexit
+import base64
 import bisect
 import csv
 import json
@@ -53,15 +54,29 @@ BUNDLED = os.path.join(getattr(sys, "_MEIPASS", BASE_DIR), "assets")   # copy pa
 LIVE = 2              # ACC status: 0 off, 1 replay, 2 live, 3 pause
 
 
-def load_icon(size=96):   # any square PNG; assets/icon.png next to the program wins over the bundled one
+def png_from_ico(path, size):
+    """tkinter cannot read .ico files, but modern .ico files hold PNG frames: pick the best one."""
+    data = open(path, "rb").read()
+    frames = []
+    for i in range(struct.unpack_from("<H", data, 4)[0]):
+        w, _, _, _, _, _, length, offset = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
+        blob = data[offset:offset + length]
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            frames.append((w < size and 1, abs((w or 256) - size), blob))   # smallest frame that is big enough
+    return base64.b64encode(min(frames)[2]).decode()
+
+
+def load_icon(size=96):   # assets/icon.png or assets/icon.ico; the folder next to the program wins over the bundled one
     for folder in (os.path.join(BASE_DIR, "assets"), BUNDLED):
-        try:
-            img = tk.PhotoImage(file=os.path.join(folder, "icon.png"))
-            f = max(1, round(max(img.width(), img.height()) / size))
-            return img.subsample(f) if f > 1 else img
-        except Exception:
-            continue
-    return None   # missing or unreadable: the sidebar shows a text title instead
+        for name in ("icon.png", "icon.ico"):
+            path = os.path.join(folder, name)
+            try:
+                img = tk.PhotoImage(data=png_from_ico(path, size)) if name.endswith(".ico") else tk.PhotoImage(file=path)
+                f = max(1, round(max(img.width(), img.height()) / size))
+                return img.subsample(f) if f > 1 else img
+            except Exception:
+                continue
+    return None   # nothing usable: the sidebar shows a text title instead
 
 
 def lap_time(ms):
