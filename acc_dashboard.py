@@ -1074,8 +1074,15 @@ class DashboardPage(tk.Frame):
     KINDS = {0: "practice", 11: "practice", 12: "practice", 4: "quali", 9: "quali", 13: "quali", 10: "race"}
     LABELS = {"practice": "PRACTICE", "quali": "QUALIFYING", "race": "RACE"}
     ALL = "All drivers"
-    HEAD = (f"{'LAP':>3}  {'#':>3}  {'DRIVER':<18} {'TIME':>9}  {'S1':>8} {'S2':>8} {'S3':>8}  "
-            f"{'AIR':>3} {'TRK':>3}  GRIP")
+    VIEWS = ("All laps", "Valid only", "Standings")
+    COLS = [("LAP", 4), ("#", 4), ("DRIVER", 16), ("LAP TIME", 8), ("S1", 6), ("S2", 6), ("S3", 6),
+            ("GAP", 7), ("S1", 7), ("S2", 7), ("S3", 7), ("AIR", 3), ("TRK", 3), ("GRIP", 8)]
+    FONT = ("Consolas", 10)
+    HEAD = "".join(f"{name:<{w}} " for name, w in COLS)
+
+    @staticmethod
+    def pad(text, width):   # every cell is cut or padded to its column width, so rows can never drift
+        return f"{str(text)[:width]:<{width}} "
 
     def __init__(self, master, app):
         super().__init__(master, bg=BG)
@@ -1089,23 +1096,19 @@ class DashboardPage(tk.Frame):
         self.guide_shown = True
         self.dot = tk.Label(top, text="●", bg=BG, fg="#ff5c6c", font=("Segoe UI", 12))   # connection state
         self.dot.pack(side="right", padx=(0, 6))
-        self.valid = tk.BooleanVar(self)   # True = only valid laps
-        pill = tk.Frame(top, bg="#2a303a")
-        pill.pack(side="right", padx=16)
-        self.pills = {}
-        for flag, text in ((False, "All laps"), (True, "Valid only")):
-            lbl = tk.Label(pill, text=text, padx=12, pady=4, cursor="hand2", font=("Segoe UI", 10, "bold"))
-            lbl.pack(side="left", padx=1, pady=1)
-            lbl.bind("<Button-1>", lambda e, f=flag: self.set_valid(f))
-            self.pills[flag] = lbl
-        self.paint_pills()
+        self.view = tk.StringVar(value=self.VIEWS[0])
+        self.view_menu = tk.OptionMenu(top, self.view, *self.VIEWS, command=lambda v: self.refresh())
+        self.view_menu.config(bg="#2a303a", fg=FG, activebackground=ACCENT, activeforeground="white", bd=0,
+                              highlightthickness=0, font=("Segoe UI", 10, "bold"), width=11, anchor="w")
+        self.view_menu["menu"].config(bg=CARD, fg=FG, bd=0)
+        self.view_menu.pack(side="right", padx=(0, 10))
         self.driver = tk.StringVar(value=self.ALL)
         self.menu = tk.OptionMenu(top, self.driver, self.ALL)
         self.menu.config(bg="#2a303a", fg=FG, activebackground=ACCENT, activeforeground="white", bd=0,
                          highlightthickness=0, font=("Segoe UI", 10, "bold"), width=28, anchor="w")
         self.menu["menu"].config(bg=CARD, fg=FG, bd=0)
         self.menu.pack(side="right")
-        left = tk.Frame(self, bg=CARD, width=360)
+        left = tk.Frame(self, bg=CARD, width=330)
         left.pack(side="left", fill="y", padx=(0, 10))
         left.pack_propagate(False)
         tk.Label(left, text="DRIVERS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
@@ -1116,25 +1119,34 @@ class DashboardPage(tk.Frame):
         self.drivers.bind("<<ListboxSelect>>", self.pick)
         card = tk.Frame(self, bg=CARD)
         card.pack(side="left", fill="both", expand=True)
-        tk.Label(card, text=self.HEAD, bg=CARD, fg=DIM, anchor="w",
-                 font=("Consolas", 11, "bold")).pack(fill="x", padx=12, pady=(10, 4))
-        self.text = tk.Text(card, bg=CARD, fg=FG, bd=0, highlightthickness=0, font=("Consolas", 11),
-                            state="disabled", wrap="none", cursor="arrow")
-        self.text.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.head = tk.Text(card, bg=CARD, fg=DIM, bd=0, highlightthickness=0, height=1, wrap="none",
+                            font=(*self.FONT[:1], self.FONT[1], "bold"), cursor="arrow")
+        self.head.pack(fill="x", padx=12, pady=(10, 4))
+        self.head.insert("end", self.HEAD)
+        self.head.config(state="disabled")
+        self.text = tk.Text(card, bg=CARD, fg=FG, bd=0, highlightthickness=0, font=self.FONT,
+                            state="disabled", wrap="none", cursor="arrow",
+                            xscrollcommand=self.scrolled)
+        self.text.pack(fill="both", expand=True, padx=12, pady=(0, 2))
+        self.hbar = tk.Scrollbar(card, orient="horizontal", command=self.xview)   # only matters on narrow windows
+        self.hbar_shown = False   # starts hidden (not packed)
+        bold = (self.FONT[0], self.FONT[1], "bold")
         self.text.tag_configure("inv", foreground="#ff5c6c")
-        self.text.tag_configure("best", foreground="#c77dff", font=("Consolas", 11, "bold"))
-        self.text.tag_configure("fast", foreground=LAP, font=("Consolas", 11, "bold"))
+        self.text.tag_configure("best", foreground="#c77dff", font=bold)
+        self.text.tag_configure("fast", foreground=LAP, font=bold)
         self.text.tag_configure("dim", foreground=DIM)
 
-    def paint_pills(self):
-        for flag, lbl in self.pills.items():
-            on = flag == self.valid.get()
-            lbl.config(bg=ACCENT if on else "#2a303a", fg="white" if on else DIM)
+    def xview(self, *args):   # header and rows scroll sideways together
+        self.text.xview(*args)
+        self.head.xview(*args)
 
-    def set_valid(self, flag):
-        self.valid.set(flag)
-        self.paint_pills()
-        self.refresh()
+    def scrolled(self, first, last):
+        self.hbar.set(first, last)
+        self.head.xview_moveto(first)
+        needed = float(first) > 0 or float(last) < 1   # scrollbar only when the table is wider than the window
+        if needed != self.hbar_shown:
+            self.hbar_shown = needed
+            self.hbar.pack(fill="x", padx=12, pady=(0, 8)) if needed else self.hbar.pack_forget()
 
     def open_guide(self):
         if self.guide is not None and self.guide.winfo_exists():
@@ -1168,13 +1180,39 @@ class DashboardPage(tk.Frame):
         kind = self.KINDS.get(bc.session_type)
         if kind != self.kind:   # session identified: set the defaults for it
             self.kind = kind
-            self.valid.set(kind == "quali")
-            self.paint_pills()
+            self.view.set("Standings" if kind == "quali" else "All laps")   # qualifying opens on the standings
             self.heading.config(text=self.LABELS.get(kind, "Waiting for a session..."))
-        sig = (bc.version, kind, self.valid.get(), self.sel)
+        sig = (bc.version, kind, self.view.get(), self.sel)
         if sig != self.sig:
             self.sig = sig
             self.render()
+
+    @staticmethod
+    def build_rows(laps, ids, view, sel):
+        """Rows for the table: lap dicts, or plain strings for the dim separator lines."""
+        if sel is not None:
+            ids, laps = [c for c in ids if c == sel], [l for l in laps if l["car"] == sel]
+        if view == "All laps":
+            return list(reversed(laps))
+        if view == "Valid only":
+            return [l for l in reversed(laps) if not l["invalid"]]
+        best_valid, best_bad = {}, {}   # standings: one best lap per driver
+        for l in laps:
+            if not l["ms"]:
+                continue
+            pool = best_bad if l["invalid"] else best_valid
+            if l["car"] not in pool or l["ms"] < pool[l["car"]]["ms"]:
+                pool[l["car"]] = l
+        valid = sorted(best_valid.values(), key=lambda l: l["ms"])
+        bad = sorted((l for c, l in best_bad.items() if c not in best_valid), key=lambda l: l["ms"])
+        none = [dict(car=c, driver=None, n="", ms=None, splits=[None] * 3, invalid=False, ok=False, out=False,
+                     inl=False, air="", road="", grip="", empty=True)
+                for c in ids if c not in best_valid and c not in best_bad]
+        rows = list(valid)
+        for title, group in (("best invalid laps", bad), ("no lap yet", none)):
+            if group:
+                rows += ["  - " + title] + group
+        return rows
 
     def render(self):
         bc = self.bc
@@ -1204,8 +1242,7 @@ class DashboardPage(tk.Frame):
             v = min((l["splits"][k] for l in junk if l["splits"][k]), default=None)
             isb.append(v if v is not None and (sbest[k] is None or v < sbest[k]) else None)
         marks = (best, sbest, ibest, isb)
-        rows = [l for l in reversed(bc.laps) if (not self.valid.get() or not l["invalid"])
-                and (self.sel is None or l["car"] == self.sel)]
+        rows = self.build_rows(bc.laps, self.ids, self.view.get(), self.sel)
         if self.kind == "race":
             rows, note = [], "Race view is coming in the next update."
         elif self.kind is None:
@@ -1218,6 +1255,9 @@ class DashboardPage(tk.Frame):
         if not rows:
             self.text.insert("end", note, "dim")
         for l in rows:
+            if isinstance(l, str):   # separator line in the standings
+                self.text.insert("end", l + "\n", "dim")
+                continue
             for text, tag in self.line(l, marks):
                 self.text.insert("end", text, tag)
             self.text.insert("end", "\n")
@@ -1225,7 +1265,7 @@ class DashboardPage(tk.Frame):
 
     def line(self, l, marks):
         best, sbest, ibest, isb = marks
-        bad = "inv" if l["invalid"] else None
+        bad = "inv" if l["invalid"] else "dim" if l.get("empty") else None
 
         def tag(value, top, itop):   # purple: best valid; yellow: invalid but faster than every valid one
             if value is None:
@@ -1233,15 +1273,18 @@ class DashboardPage(tk.Frame):
             if bad:
                 return "fast" if value == itop else bad
             return "best" if l["ok"] and value == top else None
+
+        def gap(value, ref):   # gap to the fastest valid time; recalculated on every redraw
+            return "--" if value is None or ref is None else f"{(value - ref) / 1000:+.3f}"
         e = self.bc.entries.get(l["car"], {})
-        segs = [(f"{l['n']:>3}  ", bad), (f"{e.get('num', l['car']):>3}  ", bad),
-                (f"{self.bc.name(l['car'], l['driver'])[:18]:<18} ", bad),
-                (f"{lap_time(l['ms']) or '--':>9}  ", tag(l["ms"], best, ibest))]
-        for k, v in enumerate(l["splits"]):
-            segs.append((f"{sec(v):>8} ", tag(v, sbest[k], isb[k])))
-        segs.append((f" {l['air']:>3} {l['road']:>3}  {l['grip']:<8}", bad))
+        cells = [(l["n"], bad), (e.get("num", l["car"]), bad), (self.bc.name(l["car"], l["driver"]), bad),
+                 (lap_time(l["ms"]) or "--", tag(l["ms"], best, ibest))]
+        cells += [(sec(v), tag(v, sbest[k], isb[k])) for k, v in enumerate(l["splits"])]
+        cells += [(gap(l["ms"], best), bad)] + [(gap(v, sbest[k]), bad) for k, v in enumerate(l["splits"])]
+        cells += [(l["air"], bad), (l["road"], bad), (l["grip"], bad)]
+        segs = [(self.pad(text, w), tg) for (text, tg), (_, w) in zip(cells, self.COLS)]
         if l["out"] or l["inl"]:
-            segs.append((" out" if l["out"] else " in", "dim"))
+            segs.append(("out" if l["out"] else "in", "dim"))
         return segs
 
 
@@ -1332,7 +1375,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
-        root.geometry("1280x740")
+        root.geometry("1440x760")
         root.minsize(900, 520)
         root.configure(bg=BG)
         self.acc, self.hist = ACC(), History()
