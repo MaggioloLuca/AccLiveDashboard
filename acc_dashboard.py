@@ -1075,7 +1075,7 @@ class DashboardPage(tk.Frame):
     LABELS = {"practice": "PRACTICE", "quali": "QUALIFYING", "race": "RACE"}
     ALL = "All drivers"
     VIEWS = ("All laps", "Valid only", "Standings")
-    COLS = [("LAP", 4), ("#", 4), ("DRIVER", 16), ("LAP TIME", 8), ("S1", 6), ("S2", 6), ("S3", 6),
+    COLS = [("LAP", 4), ("#", 4), ("DRIVER", 16), ("CAR", 24), ("LAP TIME", 8), ("S1", 6), ("S2", 6), ("S3", 6),
             ("GAP", 7), ("S1", 7), ("S2", 7), ("S3", 7), ("AIR", 3), ("TRK", 3), ("GRIP", 8)]
     FONT = ("Consolas", 10)
     HEAD = "".join(f"{name:<{w}} " for name, w in COLS)
@@ -1134,6 +1134,8 @@ class DashboardPage(tk.Frame):
         self.text.tag_configure("inv", foreground="#ff5c6c")
         self.text.tag_configure("best", foreground="#c77dff", font=bold)
         self.text.tag_configure("fast", foreground=LAP, font=bold)
+        self.text.tag_configure("gpos", foreground="#ff5c6c")
+        self.text.tag_configure("gneg", foreground="#3ddc97")
         self.text.tag_configure("dim", foreground=DIM)
 
     def xview(self, *args):   # header and rows scroll sideways together
@@ -1278,9 +1280,15 @@ class DashboardPage(tk.Frame):
             return "--" if value is None or ref is None else f"{(value - ref) / 1000:+.3f}"
         e = self.bc.entries.get(l["car"], {})
         cells = [(l["n"], bad), (e.get("num", l["car"]), bad), (self.bc.name(l["car"], l["driver"]), bad),
+                 (CARS.get(e.get("model"), f"Car #{e.get('model', '?')}"), bad),
                  (lap_time(l["ms"]) or "--", tag(l["ms"], best, ibest))]
         cells += [(sec(v), tag(v, sbest[k], isb[k])) for k, v in enumerate(l["splits"])]
-        cells += [(gap(l["ms"], best), bad)] + [(gap(v, sbest[k]), bad) for k, v in enumerate(l["splits"])]
+        def gtag(value, ref):   # red: slower than the fastest valid time, green: faster
+            if value is None or ref is None or value == ref:
+                return bad
+            return "gpos" if value > ref else "gneg"
+        cells += [(gap(l["ms"], best), gtag(l["ms"], best))]
+        cells += [(gap(v, sbest[k]), gtag(v, sbest[k])) for k, v in enumerate(l["splits"])]
         cells += [(l["air"], bad), (l["road"], bad), (l["grip"], bad)]
         segs = [(self.pad(text, w), tg) for (text, tg), (_, w) in zip(cells, self.COLS)]
         if l["out"] or l["inl"]:
