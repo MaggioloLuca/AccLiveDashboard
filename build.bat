@@ -1,0 +1,1 @@
+python -m PyInstaller --onefile --windowed --name "ACC Live Dashboard" acc_dashboard.py
