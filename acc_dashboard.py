@@ -1,4 +1,5 @@
 """ACC live dashboard. Windows, no extra packages:  python acc_dashboard.py"""
+import atexit
 import bisect
 import csv
 import json
@@ -820,17 +821,9 @@ def car_category(model):
 class Broadcast:
     """ACC broadcasting UDP client: entry list + the laps (with sectors) of every car."""
     def __init__(self):
-        self.path, cfg = self.config_path(), {}
-        try:
-            raw = open(self.path, "rb").read()
-            cfg = json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
-            self.found = True
-        except Exception:
-            self.found = False
-        port = int(cfg.get("updListenerPort", cfg.get("udpListenerPort", 0)) or 0)   # ACC spells it "upd"
-        self.port, self.listening, self.refused = port, None, ""
-        self.addr = ("127.0.0.1", port or 9000)
-        self.pw, self.cpw = cfg.get("connectionPassword", "asd"), cfg.get("commandPassword", "")
+        self.path, self.listening, self.refused = self.config_path(), None, ""
+        self.load_config()
+        port = self.port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         self.sock.bind(("", 0))
@@ -838,9 +831,37 @@ class Broadcast:
         self.status = (f"waiting for ACC (port {port})" if port else
                        "broadcasting is not set up (broadcasting.json)")
         self.entries, self.cars, self.laps = {}, {}, []
+        atexit.register(self.close)   # unregister even if the window is closed in an unusual way
         self.session_key = self.session_type = self.player = None
         self.air = self.road = self.version = 0
         self.grip = "--"
+
+    def load_config(self):   # read again before every connection attempt, so edits apply without a restart
+        cfg = {}
+        try:
+            raw = open(self.path, "rb").read()
+            cfg = json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
+            self.found = True
+        except Exception:
+            self.found = False
+        self.port = int(cfg.get("updListenerPort", cfg.get("udpListenerPort", 0)) or 0)   # ACC spells it "upd"
+        self.addr = ("127.0.0.1", self.port or 9000)
+        self.pw, self.cpw = cfg.get("connectionPassword", "asd"), cfg.get("commandPassword", "")
+
+    def diagnose(self):   # one plain sentence about what is wrong right now
+        if self.conn is not None:
+            return "Connected, waiting for the session data..."
+        if not self.found:
+            return "broadcasting.json not found: open 'Broadcasting' and use step 1."
+        if self.port <= 0:
+            return "broadcasting.json has no port set: open 'Broadcasting' and use step 1."
+        if self.refused:
+            return f"ACC refused the connection ({self.refused}): check the password in broadcasting.json."
+        if self.listening is False:
+            return (f"Nothing answers on port {self.port}: ACC is closed, in the menus, or started before "
+                    "the file was written. Join a session; if it persists restart ACC.")
+        return (f"ACC is not answering on port {self.port}. Make sure you are in a session; if you left and "
+                "rejoined or restarted this app, a restart of ACC clears stale connections.")
 
     @staticmethod
     def config_path():
@@ -895,8 +916,11 @@ class Broadcast:
                 self.handle(Reader(data), now)
             except Exception:
                 pass
-        if now - self.last_rx > 3 and now - self.last_try > 3:   # (re)connect
+        if now - self.last_rx > 5 and now - self.last_try > 4:   # (re)connect, gently
+            if self.conn is not None:   # hand the old registration back, so ACC does not pile them up
+                self.send(struct.pack("<Bi", 9, self.conn))
             self.conn, self.last_try = None, now
+            self.load_config()
             if self.status == "connected":
                 self.status = "connection lost, retrying"
             self.register()
@@ -957,9 +981,12 @@ class Broadcast:
         r.u("f")
         laps = r.u("H")
         r.u("i")
-        read_lap(r)
+        best = read_lap(r)
         last = read_lap(r)
-        c = self.cars.setdefault(cid, dict(laps=laps, pending=None, last_ms=None, driver=did))
+        c = self.cars.get(cid)
+        if c is None:   # first sight of this car in the session: catch up from ACC's own records
+            c = self.cars[cid] = dict(laps=laps, pending=None, last_ms=last["ms"], driver=did)
+            self.seed(cid, did, laps, best, last)
         c["driver"] = did
         if laps > c["laps"]:
             c["pending"] = (laps, now)
@@ -974,6 +1001,19 @@ class Broadcast:
                 self.version += 1
             elif now - t0 > 4:
                 c["pending"] = None
+
+    def seed(self, cid, did, laps, best, last):
+        """Laps driven before we connected: ACC only shares each car's best and last lap (with sectors)."""
+        def add(lap, n):
+            self.laps.append(dict(car=cid, driver=did, n=n, ms=lap["ms"], splits=lap["splits"],
+                                  invalid=lap["invalid"], ok=lap["ok"], out=lap["out"], inl=lap["inl"],
+                                  air="", road="", grip=""))   # conditions of that lap are unknown
+        same = bool(best["ms"]) and last["ms"] == best["ms"]
+        if best["ms"]:
+            add(best, laps if same else "")   # the best lap's number is not shared
+        if last["ms"] and not same:
+            add(last, laps)
+        self.version += 1
 
     def name(self, cid, did=None):
         e = self.entries.get(cid)
@@ -1284,8 +1324,7 @@ class DashboardPage(tk.Frame):
         if self.kind == "race":
             rows, note = [], "Race view is coming in the next update."
         elif self.kind is None:
-            rows, note = [], ("Connected, waiting for the session data..." if bc.conn is not None else
-                              "Not connected to ACC: click 'Broadcasting' (top right) for the setup steps.")
+            rows, note = [], bc.diagnose()
         else:
             note = "No laps yet."
         self.text.config(state="normal")
