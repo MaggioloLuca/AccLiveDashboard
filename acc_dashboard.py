@@ -117,7 +117,8 @@ class Session:
         self.sectors = [[self.t[i], sec[i], sms[min(i + 10, len(rows) - 1)]]
                         for i in range(1, len(rows)) if sec[i] == sec[i - 1] + 1]
         self.fuel, pit = col("fuel_l"), col("in_pit")   # per-lap fuel, like the live tab
-        base = self.fuel[0] if rows and self.meta.get("mode", "").endswith("laps") else None
+        on_line = self.meta.get("start_line", "yes" if self.meta.get("mode", "").endswith("laps") else "no") == "yes"
+        base = self.fuel[0] if rows and on_line else None
         seen_pit = bool(rows) and pit[0] > 0
         for i in range(1, len(rows)):
             if self.lap[i] > self.lap[i - 1]:
@@ -291,12 +292,14 @@ class InfoView(tk.Frame):
 
 
 class RecPanel(tk.Frame):
-    HINTS = {"manual": "Records until you press stop.", "laps": "Starts at the next start/finish line.",
-             "time": "Starts now; only time on track counts."}
+    HINTS = {"manual": "Records until you press stop.",
+             "laps": ("Starts now; counts every line crossing.", "Starts at the next line; full laps only."),
+             "time": ("Starts now; only time on track counts.", "Starts at the next start/finish line.")}
 
     def __init__(self, master, app):
         super().__init__(master, bg=CARD)
         self.app, self.mode, self.values = app, "manual", {"laps": "3", "time": "10"}
+        self.waits, self.wait_var = {"laps": True, "time": False}, tk.BooleanVar(self)
         head = tk.Frame(self, bg=CARD)
         head.pack(fill="x", padx=12, pady=(10, 6))
         tk.Label(head, text="RECORDING  (all tabs)", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(side="left")
@@ -321,6 +324,11 @@ class RecPanel(tk.Frame):
         self.unit.pack(side="left", padx=6)
         self.btn = button(row, "", "#2ea36b", self.toggle, padx=14, pady=5)
         self.btn.pack(side="right")
+        self.wait_chk = tk.Checkbutton(self, text="Start at the start/finish line", variable=self.wait_var,
+                                       command=self.refresh_hint, bg=CARD, fg=FG, selectcolor="#11151a",
+                                       activebackground=CARD, activeforeground=FG, bd=0, highlightthickness=0,
+                                       cursor="hand2", font=("Segoe UI", 10))
+        self.wait_chk.pack(anchor="w", padx=10, pady=(6, 0))
         self.hint = tk.Label(self, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9))
         self.hint.pack(fill="x", padx=12, pady=(6, 10))
         self.set_mode("manual")
@@ -330,14 +338,23 @@ class RecPanel(tk.Frame):
             return
         if self.mode != "manual":
             self.values[self.mode] = self.entry.get()
+            self.waits[self.mode] = self.wait_var.get()
         self.mode = mode
+        self.wait_var.set(self.waits.get(mode, False))
         for key, lbl in self.segs.items():
             lbl.config(bg=ACCENT if key == mode else "#2a303a", fg="white" if key == mode else DIM)
         self.entry.config(state="normal")
         self.entry.delete(0, "end")
         self.entry.insert(0, self.values.get(mode, ""))
         self.unit.config(text={"manual": "", "laps": "laps", "time": "min"}[mode])
-        self.hint.config(text=self.HINTS[mode], fg=DIM)
+        self.refresh_hint()
+
+    def hint_text(self):
+        hints = self.HINTS[self.mode]
+        return hints if self.mode == "manual" else hints[self.wait_var.get()]
+
+    def refresh_hint(self):
+        self.hint.config(text=self.hint_text(), fg=DIM)
 
     def toggle(self):
         if self.app.rec.active:
@@ -349,15 +366,18 @@ class RecPanel(tk.Frame):
         except ValueError:
             return self.hint.config(text="Enter a valid " + ("lap count (1-200)" if self.mode == "laps"
                                                             else "time in minutes (0.5-600)"), fg="#ff5c6c")
-        error = self.app.begin(self.mode, int(value) if self.mode == "laps" else value)
-        self.hint.config(text=error or self.HINTS[self.mode], fg="#ff5c6c" if error else DIM)
+        error = self.app.begin(self.mode, int(value) if self.mode == "laps" else value,
+                               self.mode != "manual" and self.wait_var.get())
+        self.hint.config(text=error or self.hint_text(), fg="#ff5c6c" if error else DIM)
 
     def sync(self):   # keep the start/stop button in step with the recorder
         r = self.app.rec
         color = "#d9485a" if r.active else "#2ea36b"
         self.btn.config(text="■  Stop recording" if r.file else "Cancel" if r.armed else "●  Start recording",
                         bg=color, activebackground=color)
-        self.entry.config(state="disabled" if r.active or self.mode == "manual" else "normal")
+        locked = "disabled" if r.active or self.mode == "manual" else "normal"
+        self.entry.config(state=locked)
+        self.wait_chk.config(state=locked)
 
 
 class FilePanel(tk.Frame):
@@ -613,10 +633,10 @@ class Recorder:
     def active(self):
         return self.armed or self.file is not None
 
-    def start(self, mode, limit, d, clock):
-        self.mode, self.limit, self.laps_done, self.stop_at = mode, limit, 0, None
-        if mode == "laps":
-            self.armed = True   # wait for the line so the recording holds complete laps
+    def start(self, mode, limit, d, clock, wait=False):
+        self.mode, self.limit, self.laps_done, self.stop_at, self.wait = mode, limit, 0, None, wait
+        if wait:
+            self.armed = True   # begin at the next start/finish crossing
         else:
             self.open(d, clock)
 
@@ -629,7 +649,7 @@ class Recorder:
         mode = {"manual": "manual", "laps": f"{self.limit:g} laps", "time": f"{self.limit:g} min"}[self.mode]
         for key, value in [("car", d["car"]), ("track", d["track"]),   # constant values: written once
                            ("session", SESSIONS.get(d["session"], "")),
-                           ("ballast_kg", f"{d['ballast']:.0f}"), ("tank_l", f"{d['capacity']:.0f}" if 20 < d["capacity"] < 200 else ""), ("mode", mode),
+                           ("ballast_kg", f"{d['ballast']:.0f}"), ("tank_l", f"{d['capacity']:.0f}" if 20 < d["capacity"] < 200 else ""), ("mode", mode), ("start_line", "yes" if self.wait else "no"),
                            ("started", f"{datetime.now():%Y-%m-%d %H:%M:%S}")]:
             self.writer.writerow([f"# {key}", value])
         self.writer.writerow(self.COLUMNS)
@@ -797,16 +817,16 @@ class App:
         for view in self.session_views:
             view.set_session(session)
 
-    def begin(self, mode, limit=0):
+    def begin(self, mode, limit=0, wait=False):
         d = self.acc.read()
         if not d["car"]:
             return "ACC is not running yet."
-        self.rec.start(mode, limit, d, self.hist.clock)
+        self.rec.start(mode, limit, d, self.hist.clock, wait)
 
     def update_recording_ui(self, clock, live):
         r = self.rec
         if r.armed:
-            self.rec_label.config(text=f"○ armed: waiting for the start/finish line ({r.limit} laps)", fg=LAP)
+            self.rec_label.config(text="○ armed: waiting for the start/finish line (" + (f"{r.limit} laps" if r.mode == "laps" else f"{r.limit:g} min") + ")", fg=LAP)
         elif r.file:
             t = int(clock - r.t0)
             extra = {"manual": "", "time": f" / {int(r.limit * 60) // 60:02d}:{int(r.limit * 60) % 60:02d}",
