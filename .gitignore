@@ -1,1 +1,18 @@
 recordings/lamborghini_huracan_gt3_evo_nurburgring_practice_20261212_174355.csv
+build/ACC Live Dashboard/ACC Live Dashboard.pkg
+build/ACC Live Dashboard/Analysis-00.toc
+build/ACC Live Dashboard/base_library.zip
+build/ACC Live Dashboard/EXE-00.toc
+build/ACC Live Dashboard/PKG-00.toc
+build/ACC Live Dashboard/PYZ-00.pyz
+build/ACC Live Dashboard/PYZ-00.toc
+build/ACC Live Dashboard/warn-ACC Live Dashboard.txt
+build/ACC Live Dashboard/xref-ACC Live Dashboard.html
+build/ACC Live Dashboard/localpycs/pyimod01_archive.pyc
+build/ACC Live Dashboard/localpycs/pyimod02_importers.pyc
+build/ACC Live Dashboard/localpycs/pyimod03_ctypes.pyc
+build/ACC Live Dashboard/localpycs/pyimod04_pywin32.pyc
+build/ACC Live Dashboard/localpycs/struct.pyc
+dist/ACC Live Dashboard.exe
+dist/assets/icon.ico
+ACC Live Dashboard.spec
