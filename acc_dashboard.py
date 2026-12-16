@@ -1030,6 +1030,9 @@ class DashboardPage(tk.Frame):
         self.heading.pack(side="left")
         self.pane_btn = button(top, "Drivers ▸", "#2a303a", self.toggle_pane, padx=10, pady=4)
         self.pane_btn.pack(side="left", padx=16)
+        self.legend_btn = button(top, "Legend", "#2a303a", self.open_legend, padx=12, pady=4)
+        self.legend_btn.pack(side="right", padx=(8, 0))
+        self.legend = None
         self.guide_btn = button(top, "Broadcasting", ACCENT, self.open_guide, padx=12, pady=4)
         self.guide_btn.pack(side="right")
         self.guide_shown = True
@@ -1082,6 +1085,7 @@ class DashboardPage(tk.Frame):
         self.text.tag_configure("inv", foreground="#ff5c6c")
         self.text.tag_configure("best", foreground="#c77dff", font=bold)
         self.text.tag_configure("fast", foreground=LAP, font=bold)
+        self.text.tag_configure("green", foreground="#3ddc97", font=bold)
         self.text.tag_configure("zebra", background="#232a34")   # alternate rows
         self.text.tag_configure("div", foreground="#3a4250")
         self.text.tag_configure("gpos", foreground="#ff5c6c")
@@ -1112,6 +1116,34 @@ class DashboardPage(tk.Frame):
         if self.guide is not None and self.guide.winfo_exists():
             return self.guide.lift()
         self.guide = BroadcastGuide(self, self.bc)
+
+    def open_legend(self):
+        if self.legend is not None and self.legend.winfo_exists():
+            return self.legend.lift()
+        w = self.legend = tk.Toplevel(self, bg=BG)
+        w.title("Legend")
+        w.resizable(False, False)
+        tk.Label(w, text="Colour legend", bg=BG, fg=FG, font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(14, 8))
+        rows = [("1:42.123", "best", "Purple - fastest valid lap of the session; also the fastest valid time in a sector."),
+                ("1:42.456", "green", "Green lap time - not the fastest lap, but it contains one or more sectors that are the fastest valid ones (shown in purple)."),
+                ("1:41.900", "fast", "Yellow - fastest lap time or sector among invalidated laps."),
+                ("1:43.001", "inv", "Red - invalidated lap (track limits, cut...)."),
+                ("+0.350", "gpos", "Gap in red - slower than the fastest time."),
+                ("-0.120", "gneg", "Gap in green - faster than the fastest valid time (an invalid lap)."),
+                ("--", "dim", "No time, or no reference available yet.")]
+        box = tk.Frame(w, bg=CARD)
+        box.pack(fill="both", padx=16, pady=(0, 10))
+        tags = {"best": ("#c77dff", "bold"), "green": ("#3ddc97", "bold"), "fast": (LAP, "bold"),
+                "inv": ("#ff5c6c", "normal"), "gpos": ("#ff5c6c", "normal"), "gneg": ("#3ddc97", "normal"), "dim": (DIM, "normal")}
+        for sample, t, text in rows:
+            r = tk.Frame(box, bg=CARD)
+            r.pack(fill="x", padx=12, pady=5)
+            tk.Label(r, text=sample, width=9, anchor="w", bg=CARD, fg=tags[t][0],
+                     font=(self.FONT[0], self.FONT[1], tags[t][1])).pack(side="left")
+            tk.Label(r, text=text, bg=CARD, fg=FG, font=("Segoe UI", 10), justify="left", wraplength=420,
+                     anchor="w").pack(side="left", padx=(10, 0))
+        tk.Label(w, text="Gaps are measured against the purple times (fastest invalid times when no valid lap exists yet).",
+                 bg=BG, fg=DIM, font=("Segoe UI", 9), wraplength=500, justify="left").pack(anchor="w", padx=18, pady=(0, 14))
 
     def label(self, cid):
         e = self.bc.entries[cid]
@@ -1174,6 +1206,18 @@ class DashboardPage(tk.Frame):
                 rows += ["  - " + title] + group
         return rows
 
+    @staticmethod
+    def marks(laps):
+        """Session references: purple = fastest valid lap / sectors, yellow = fastest invalid lap / sectors."""
+        pool = [l for l in laps if not l["invalid"] and l["ok"] and l["ms"]]
+        junk = [l for l in laps if l["invalid"] and l["ms"]]
+        def low(group, f):
+            return min((f(l) for l in group if f(l)), default=None)
+        best, ibest = low(pool, lambda l: l["ms"]), low(junk, lambda l: l["ms"])
+        sbest = [low(pool, lambda l, k=k: l["splits"][k]) for k in range(3)]
+        isb = [low(junk, lambda l, k=k: l["splits"][k]) for k in range(3)]
+        return best, sbest, ibest, isb
+
     def render(self):
         bc = self.bc
         self.ids = sorted(bc.entries, key=lambda c: bc.entries[c]["num"])
@@ -1191,17 +1235,7 @@ class DashboardPage(tk.Frame):
                                        f"{CARS.get(e['model'], 'Car #' + str(e['model']))[:20]}")
         if self.sel is not None:
             self.drivers.selection_set(self.ids.index(self.sel))
-        pool = [l for l in bc.laps if not l["invalid"] and l["ok"] and l["ms"]]   # session-wide, valid laps only
-        best = min((l["ms"] for l in pool), default=None)
-        sbest = [min((l["splits"][k] for l in pool if l["splits"][k]), default=None) for k in range(3)]
-        junk = [l for l in bc.laps if l["invalid"] and l["ms"]]   # invalid laps: yellow only if faster than the valid best
-        ibest = min((l["ms"] for l in junk), default=None)
-        ibest = ibest if ibest is not None and (best is None or ibest < best) else None
-        isb = []
-        for k in range(3):
-            v = min((l["splits"][k] for l in junk if l["splits"][k]), default=None)
-            isb.append(v if v is not None and (sbest[k] is None or v < sbest[k]) else None)
-        marks = (best, sbest, ibest, isb)
+        marks = self.marks(bc.laps)
         rows = self.build_rows(bc.laps, self.ids, self.view.get(), self.sel)
         if self.kind == "race":
             rows, note = [], "Race view is coming in the next update."
@@ -1230,26 +1264,37 @@ class DashboardPage(tk.Frame):
         best, sbest, ibest, isb = marks
         bad = "inv" if l["invalid"] else "dim" if l.get("empty") else None
 
-        def tag(value, top, itop):   # purple: best valid; yellow: invalid but faster than every valid one
+        valid = not l["invalid"] and l["ok"]
+
+        def tag(value, top, itop):   # purple: best valid; yellow: best invalid; red: other invalid laps
             if value is None:
                 return bad
             if bad:
                 return "fast" if value == itop else bad
-            return "best" if l["ok"] and value == top else None
+            return "best" if valid and value == top else None
 
-        def gap(value, ref):   # gap to the fastest valid time; recalculated on every redraw
+        def lap_tag():   # green: not the purple lap, but holds at least one purple sector
+            t = tag(l["ms"], best, ibest)
+            if t is None and valid and any(v and v == sbest[k] for k, v in enumerate(l["splits"])):
+                return "green"
+            return t
+
+        def gap(value, ref):   # gap to the session reference; recalculated on every redraw
             return "--" if value is None or ref is None else f"{(value - ref) / 1000:+.3f}"
+        # reference for the gaps: the purple time; when nobody has a valid one yet, the fastest invalid time
+        rl = best if best is not None else ibest
+        rs = [sbest[k] if sbest[k] is not None else isb[k] for k in range(3)]
         e = self.bc.entries.get(l["car"], {})
         cells = [(l["n"], bad), (e.get("num", l["car"]), bad), (self.bc.name(l["car"], l["driver"]), bad),
                  (CARS.get(e.get("model"), f"Car #{e.get('model', '?')}"), bad),
-                 (lap_time(l["ms"] or 0) or "--", tag(l["ms"], best, ibest))]
+                 (lap_time(l["ms"] or 0) or "--", lap_tag())]
         cells += [(sec(v), tag(v, sbest[k], isb[k])) for k, v in enumerate(l["splits"])]
         def gtag(value, ref):   # red: slower than the fastest valid time, green: faster
             if value is None or ref is None or value == ref:
                 return bad
             return "gpos" if value > ref else "gneg"
-        cells += [(gap(l["ms"], best), gtag(l["ms"], best))]
-        cells += [(gap(v, sbest[k]), gtag(v, sbest[k])) for k, v in enumerate(l["splits"])]
+        cells += [(gap(l["ms"], rl), gtag(l["ms"], rl))]
+        cells += [(gap(v, rs[k]), gtag(v, rs[k])) for k, v in enumerate(l["splits"])]
         cells += [(l["air"], bad), (l["road"], bad), (l["grip"], bad)]
         segs = []
         for i, ((text, tg), (_, w)) in enumerate(zip(cells, self.COLS)):
