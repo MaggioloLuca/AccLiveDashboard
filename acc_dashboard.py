@@ -11,7 +11,6 @@ import os
 import shutil
 import socket
 import struct
-import sys
 import time
 import tkinter as tk
 from collections import deque
@@ -23,35 +22,11 @@ try:   # optional: pip install tkinterdnd2  (drag and drop of session files)
 except ImportError:
     TkinterDnD = None
 
-BG, PANEL, CARD, GRID = "#0f1115", "#161a20", "#1d222a", "#2a303a"
-FG, DIM, ACCENT, LAP = "#e6e8eb", "#7c8590", "#3b9cff", "#ffd166"
-WHEELS = ["FL", "FR", "RL", "RR"]
-WHEEL_COLORS = ["#4aa3ff", "#ff9f43", "#3ddc97", "#ff5c6c"]
-NAMES = WHEELS + WHEELS
-COLORS = WHEEL_COLORS + WHEEL_COLORS
-# title, series indexes, minimum visible span, label format
-PANELS = [("Pressure (psi)", range(0, 4), 0.6, "{:.1f}"),
-          ("Core temperature (°C)", range(4, 8), 8, "{:.0f}")]
-SPECIAL = {"gt2": "GT2", "gt3": "GT3", "gt4": "GT4", "gtc": "GTC", "evo": "Evo", "amg": "AMG",
-           "bmw": "BMW", "ktm": "KTM", "amr": "AMR", "lms": "LMS", "cota": "COTA", "tcx": "TCX"}
-
-
-SESSIONS = {0: "Practice", 1: "Qualifying", 2: "Race", 3: "Hotlap", 4: "Time attack",
-            5: "Drift", 6: "Drag", 7: "Hotstint", 8: "Superpole"}
-GRIPS = ["Green", "Fast", "Optimum", "Greasy", "Damp", "Wet", "Flooded"]
+from config import *   # settings, colors, fonts, ACC tables and user messages
 
 
 def pretty(raw):   # "ford_mustang_gt3" -> "Ford Mustang GT3"
-    return " ".join(SPECIAL.get(w.lower(), w.capitalize()) for w in raw.replace("-", "_").split("_") if w)
-SAVED_SHOW_S = 5      # seconds the saved file name stays visible
-WINDOW_S = 300        # seconds of history shown
-STORE_EVERY = 0.2     # seconds between stored points
-TICK_MS = 100         # read + redraw rate
-APP_NAME, VERSION, DEVELOPER, BUILD_DATE = "ACC Live Dashboard", "0.1", "Luca Maggiolo", "2026-12-12"
-# Next to the script (or next to the .exe once built): recordings/ and an optional assets/icon.png to override.
-BASE_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-BUNDLED = os.path.join(getattr(sys, "_MEIPASS", BASE_DIR), "assets")   # copy packed inside the .exe
-LIVE = 2              # ACC status: 0 off, 1 replay, 2 live, 3 pause
+    return " ".join(CAR_NAME_ACRONYMS.get(w.lower(), w.capitalize()) for w in raw.replace("-", "_").split("_") if w)
 
 
 def png_from_ico(path, size):
@@ -67,7 +42,7 @@ def png_from_ico(path, size):
 
 
 def load_icon(size=96):   # assets/icon.png or assets/icon.ico; the folder next to the program wins over the bundled one
-    for folder in (os.path.join(BASE_DIR, "assets"), BUNDLED):
+    for folder in (os.path.join(BASE_DIR, "assets"), BUNDLED_ASSETS_DIR):
         for name in ("icon.png", "icon.ico"):
             path = os.path.join(folder, name)
             try:
@@ -107,9 +82,9 @@ class ACC:
 
 class History:
     def __init__(self):
-        n = int(WINDOW_S / STORE_EVERY) + 10
+        n = int(TYRES_PLOT_HISTORY_S / REC_SAMPLE_INTERVAL_S) + 10   # samples that fit the live plot
         self.t = deque(maxlen=n)
-        self.s = [deque(maxlen=n) for _ in NAMES]
+        self.s = [deque(maxlen=n) for _ in PLOT_SERIES_NAMES]
         self.laps = []    # [time, lap number, lap time ms]
         self.fuel_laps = []   # [lap, litres used or None (pit lap), litres left]
         self.sectors = []     # [time, sector just completed (1 or 2), sector time ms]
@@ -145,10 +120,11 @@ class Session:
         self.lap, self.air, self.road = [int(v) for v in col("lap")], col("air_c"), col("track_c")
         ms = [int(v) for v in col("last_lap_ms")]
         self.clock = self.t[-1] if self.t else 0
-        self.laps = [[self.t[i], self.lap[i] - 1, ms[min(i + 10, len(ms) - 1)]]   # lap time lands ~2 s later
+        later = lambda i: min(bisect.bisect_left(self.t, self.t[i] + 2), len(rows) - 1)   # times land ~2 s later
+        self.laps = [[self.t[i], self.lap[i] - 1, ms[later(i)]]
                      for i in range(1, len(rows)) if self.lap[i] > self.lap[i - 1]]
         sec, sms = [int(v) for v in col("sector")], [int(v) for v in col("last_sector_ms")]
-        self.sectors = [[self.t[i], sec[i], sms[min(i + 10, len(rows) - 1)]]
+        self.sectors = [[self.t[i], sec[i], sms[later(i)]]
                         for i in range(1, len(rows)) if sec[i] == sec[i - 1] + 1]
         self.fuel, pit = col("fuel_l"), col("in_pit")   # per-lap fuel, like the live tab
         on_line = self.meta.get("start_line", "yes" if self.meta.get("mode", "").endswith("laps") else "no") == "yes"
@@ -179,13 +155,13 @@ def enable_drop(widget, callback):
 
 
 def button(parent, text, bg, command, **kw):
-    return tk.Button(parent, text=text, bg=bg, fg="white", activebackground=bg, activeforeground="white",
-                     relief="flat", bd=0, cursor="hand2", command=command, font=("Segoe UI", 10, "bold"), **kw)
+    return tk.Button(parent, text=text, bg=bg, fg=COLOR_WHITE, activebackground=bg, activeforeground=COLOR_WHITE,
+                     relief="flat", bd=0, cursor="hand2", command=command, font=(UI_FONT, 10, "bold"), **kw)
 
 
 class Plot(tk.Canvas):
     def __init__(self, master, hist, live, on_move=None):
-        super().__init__(master, bg=CARD, highlightthickness=0)
+        super().__init__(master, bg=COLOR_CARD, highlightthickness=0)
         self.h, self.live, self.on_move, self.mx, self.hover = hist, live, on_move, None, None
         self.bind("<Motion>", lambda e: self.moved(e.x))
         self.bind("<Leave>", lambda e: self.moved(None))
@@ -203,18 +179,18 @@ class Plot(tk.Canvas):
         self.hover = None
         W, H = self.winfo_width(), self.winfo_height()
         if len(h.t) < 2:
-            self.create_text(W / 2, H / 2, fill=DIM, font=("Segoe UI", 12),
-                             text="Waiting for live data from ACC..." if self.live
-                             else "Open or drop a recorded session (.csv)")
+            self.create_text(W / 2, H / 2, fill=COLOR_TEXT_DIM, font=(UI_FONT, 12),
+                             text=MSG_PLOT_WAITING_LIVE if self.live else MSG_PLOT_NO_SESSION)
             return
         L, R, T, B, GAP = 58, 16, 8, 24, 26
-        ph = (H - T - B - GAP * (len(PANELS) - 1)) / len(PANELS)
+        ph = (H - T - B - GAP * (len(TYRES_PLOT_PANELS) - 1)) / len(TYRES_PLOT_PANELS)
         x1 = h.clock if self.live else max(h.t[-1], 1)
-        x0 = x1 - WINDOW_S if self.live else 0
+        x0 = x1 - TYRES_PLOT_HISTORY_S if self.live else 0
         span = x1 - x0
         X = lambda t: L + (t - x0) / span * (W - L - R)
         if self.live:
-            marks = [(x1 - m * 60, "now" if m == 0 else f"-{m}m") for m in range(WINDOW_S // 60 + 1)]
+            step = 1 if TYRES_PLOT_HISTORY_S <= 600 else 5   # minutes between time marks
+            marks = [(x1 - m * 60, "now" if m == 0 else f"-{m}m") for m in range(0, TYRES_PLOT_HISTORY_S // 60 + 1, step)]
         else:
             tick = 60 if span <= 1200 else 300 if span <= 7200 else 900
             marks = [(t, f"{t // 60}m") for t in range(0, int(x1) + 1, tick)]
@@ -226,8 +202,8 @@ class Plot(tk.Canvas):
             self.hover = i if h.t[i] >= x0 else None
         step = max(1, len(h.t) // 600)
         ts = list(h.t)[::step]
-        small = ("Segoe UI", 8)
-        for p, (title, idx, minspan, fmt) in enumerate(PANELS):
+        small = (UI_FONT, 8)
+        for p, (title, idx, minspan, fmt) in enumerate(TYRES_PLOT_PANELS):
             top = T + p * (ph + GAP)
             bot = top + ph
             cols = [list(h.s[i])[::step] for i in idx]
@@ -241,34 +217,34 @@ class Plot(tk.Canvas):
             Y = lambda v: bot - (v - lo) / (hi - lo) * (bot - top)
             for k in range(5):
                 v = lo + (hi - lo) * k / 4
-                self.create_line(L, Y(v), W - R, Y(v), fill=GRID)
-                self.create_text(L - 6, Y(v), text=fmt.format(v), fill=DIM, anchor="e", font=small)
+                self.create_line(L, Y(v), W - R, Y(v), fill=COLOR_PLOT_GRID)
+                self.create_text(L - 6, Y(v), text=fmt.format(v), fill=COLOR_TEXT_DIM, anchor="e", font=small)
             for t, label in marks:
-                self.create_line(X(t), top, X(t), bot, fill=GRID)
-                if p == len(PANELS) - 1:
-                    self.create_text(X(t), bot + 12, text=label, fill=DIM, font=small)
+                self.create_line(X(t), top, X(t), bot, fill=COLOR_PLOT_GRID)
+                if p == len(TYRES_PLOT_PANELS) - 1:
+                    self.create_text(X(t), bot + 12, text=label, fill=COLOR_TEXT_DIM, font=small)
             for i, col in zip(idx, cols):
                 pts = [c for t, v in zip(ts, col) for c in (X(t), Y(v))]
-                self.create_line(pts, fill=COLORS[i], width=2)
-            self.create_text(L + 8, top + 10, text=title, fill=DIM, anchor="w", font=("Segoe UI", 9, "bold"))
+                self.create_line(pts, fill=PLOT_SERIES_COLORS[i], width=2)
+            self.create_text(L + 8, top + 10, text=title, fill=COLOR_TEXT_DIM, anchor="w", font=(UI_FONT, 9, "bold"))
             x = W - R - 8
             for i in reversed(idx):
-                self.create_text(x, top + 10, text=NAMES[i], fill=COLORS[i], anchor="e", font=("Segoe UI", 9, "bold"))
+                self.create_text(x, top + 10, text=PLOT_SERIES_NAMES[i], fill=PLOT_SERIES_COLORS[i], anchor="e", font=(UI_FONT, 9, "bold"))
                 x -= 52
         for st, n, ms in h.sectors:   # sector boundaries (S1 | S2 | S3)
             if st >= x0:
-                self.create_line(X(st), T, X(st), H - B, fill="#8a94a3", dash=(2, 4))
-                self.create_text(X(st) + 4, H - B - 4, anchor="sw", fill="#8a94a3", font=("Segoe UI", 9, "bold"),
+                self.create_line(X(st), T, X(st), H - B, fill=COLOR_SECTOR_MARK, dash=(2, 4))
+                self.create_text(X(st) + 4, H - B - 4, anchor="sw", fill=COLOR_SECTOR_MARK, font=(UI_FONT, 9, "bold"),
                                  text=f"S{n}\n{lap_time(ms)}")
         for lt, lap, ms in h.laps:   # start/finish line crossings
             if lt >= x0:
-                self.create_line(X(lt), T, X(lt), H - B, fill=LAP, dash=(4, 3), width=2)
-                self.create_text(X(lt) + 4, H - B - 4, anchor="sw", fill=LAP, font=("Segoe UI", 9, "bold"),
+                self.create_line(X(lt), T, X(lt), H - B, fill=COLOR_LAP_MARK, dash=(4, 3), width=2)
+                self.create_text(X(lt) + 4, H - B - 4, anchor="sw", fill=COLOR_LAP_MARK, font=(UI_FONT, 9, "bold"),
                                  text=f"S/F  L{lap}\n{lap_time(ms)}")
         if self.hover is not None:   # cursor line + time
             hx, ht = X(h.t[self.hover]), h.t[self.hover]
-            self.create_line(hx, T, hx, H - B, fill=FG, width=1)
-            self.create_text(hx + 6, T + 22, anchor="nw", fill=FG, font=("Segoe UI", 9, "bold"),
+            self.create_line(hx, T, hx, H - B, fill=COLOR_TEXT, width=1)
+            self.create_text(hx + 6, T + 22, anchor="nw", fill=COLOR_TEXT, font=(UI_FONT, 9, "bold"),
                              text=f"{ht - x1:+.0f} s" if self.live else mmss(ht))
 
 
@@ -277,24 +253,24 @@ class InfoView(tk.Frame):
     FIELDS = ["Session", "Track grip", "Air temp", "Track temp", "BoP ballast", "Recording time"]
 
     def __init__(self, master):
-        super().__init__(master, bg=BG)
-        self.left = tk.Frame(self, bg=BG)
+        super().__init__(master, bg=COLOR_BG)
+        self.left = tk.Frame(self, bg=COLOR_BG)
         self.left.pack(side="left", fill="y", padx=(0, 10))
-        self.top = tk.Frame(self.left, bg=CARD)   # recording panel / file panel goes here
+        self.top = tk.Frame(self.left, bg=COLOR_CARD)   # recording panel / file panel goes here
         self.top.pack(fill="x", padx=5, pady=5)
-        info = tk.Frame(self.left, bg=CARD)
+        info = tk.Frame(self.left, bg=COLOR_CARD)
         info.pack(fill="x", padx=5, pady=5)
         info.columnconfigure((0, 1), weight=1)
-        self.car = tk.Label(info, bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 14, "bold"))
+        self.car = tk.Label(info, bg=COLOR_CARD, fg=COLOR_TEXT, anchor="w", font=(UI_FONT, 14, "bold"))
         self.car.grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 0))
-        self.track = tk.Label(info, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 11))
+        self.track = tk.Label(info, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, anchor="w", font=(UI_FONT, 11))
         self.track.grid(row=1, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 10))
         self.fields = {}
         for n, key in enumerate(self.FIELDS):
-            box = tk.Frame(info, bg=CARD)
+            box = tk.Frame(info, bg=COLOR_CARD)
             box.grid(row=2 + n // 2, column=n % 2, sticky="w", padx=12, pady=(0, 8))
-            tk.Label(box, text=key.upper(), bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w")
-            self.fields[key] = tk.Label(box, bg=CARD, fg=FG, font=("Segoe UI", 13, "bold"))
+            tk.Label(box, text=key.upper(), bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 8, "bold")).pack(anchor="w")
+            self.fields[key] = tk.Label(box, bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 13, "bold"))
             self.fields[key].pack(anchor="w")
 
     def show_info(self, car, track, vals, fg):
@@ -304,66 +280,62 @@ class InfoView(tk.Frame):
             label.config(text=vals.get(key, "--"), fg=fg)
 
     def show_live_info(self, d, h, r):
-        fg = FG if d["status"] == LIVE else DIM
+        fg = COLOR_TEXT if d["status"] == ACC_STATUS_LIVE else COLOR_TEXT_DIM
         if not d["car"]:
-            return self.show_info("Waiting for ACC", "", {}, DIM)
+            return self.show_info(MSG_INFO_WAITING, "", {}, COLOR_TEXT_DIM)
         air, road = d["air_road"]
-        grip = GRIPS[d["grip"]] if 0 <= d["grip"] < len(GRIPS) else "--"
+        grip = ACC_TRACK_GRIP[d["grip"]] if 0 <= d["grip"] < len(ACC_TRACK_GRIP) else "--"
         self.show_info(pretty(d["car"]), pretty(d["track"]), {
-            "Session": SESSIONS.get(d["session"], "--"), "Track grip": grip,
+            "Session": ACC_SESSION_TYPES.get(d["session"], "--"), "Track grip": grip,
             "Air temp": f"{air:.0f} °C", "Track temp": f"{road:.0f} °C", "BoP ballast": f"{d['ballast']:.0f} kg",
             "Recording time": mmss(h.clock - r.t0) if r.file else "--"}, fg)
 
     def show_session_info(self, s, i=None):
         m, j = s.meta, i if i is not None else 0
         total = mmss(s.clock)
-        self.show_info(pretty(m.get("car", "")) or "No session loaded", pretty(m.get("track", "")), {
+        self.show_info(pretty(m.get("car", "")) or MSG_INFO_NO_SESSION, pretty(m.get("track", "")), {
             "Session": m.get("session") or "--",
             "Air temp": f"{s.air[j]:.0f} °C" if s.t else "--", "Track temp": f"{s.road[j]:.0f} °C" if s.t else "--",
             "BoP ballast": f"{float(m['ballast_kg']):.0f} kg" if m.get("ballast_kg") else "--",
             "Recording time": total if i is None or not s.t else f"{mmss(s.t[i])} / {total}  ·  lap {s.lap[i]}"},
-            FG if s.t else DIM)
+            COLOR_TEXT if s.t else COLOR_TEXT_DIM)
 
 
 class RecPanel(tk.Frame):
-    HINTS = {"manual": "Records until you press stop.",
-             "laps": ("Starts now; counts every line crossing.", "Starts at the next line; full laps only."),
-             "time": ("Starts now; only time on track counts.", "Starts at the next start/finish line.")}
-
     def __init__(self, master, app):
-        super().__init__(master, bg=CARD)
-        self.app, self.mode, self.values = app, "manual", {"laps": "3", "time": "10"}
+        super().__init__(master, bg=COLOR_CARD)
+        self.app, self.mode, self.values = app, "manual", {"laps": REC_DEFAULT_LAPS, "time": REC_DEFAULT_MINUTES}
         self.waits, self.wait_var = {"laps": True, "time": False}, tk.BooleanVar(self)
-        head = tk.Frame(self, bg=CARD)
+        head = tk.Frame(self, bg=COLOR_CARD)
         head.pack(fill="x", padx=12, pady=(10, 6))
-        tk.Label(head, text="RECORDING  (all tabs)", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(side="left")
-        link = tk.Label(head, text="open folder", bg=CARD, fg=DIM, cursor="hand2", font=("Segoe UI", 8))
+        tk.Label(head, text="RECORDING  (all tabs)", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 8, "bold")).pack(side="left")
+        link = tk.Label(head, text="open folder", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, cursor="hand2", font=(UI_FONT, 8))
         link.pack(side="right")
         link.bind("<Button-1>", lambda e: (os.makedirs(app.rec.folder, exist_ok=True), os.startfile(app.rec.folder)))
-        seg = tk.Frame(self, bg=CARD)
+        seg = tk.Frame(self, bg=COLOR_CARD)
         seg.pack(fill="x", padx=12)
         self.segs = {}
         for key, text in (("manual", "Manual"), ("laps", "Laps"), ("time", "Time")):
-            lbl = tk.Label(seg, text=text, pady=5, cursor="hand2", font=("Segoe UI", 10, "bold"))
+            lbl = tk.Label(seg, text=text, pady=5, cursor="hand2", font=(UI_FONT, 10, "bold"))
             lbl.pack(side="left", fill="x", expand=True, padx=(0, 3))
             lbl.bind("<Button-1>", lambda e, k=key: self.set_mode(k))
             self.segs[key] = lbl
-        row = tk.Frame(self, bg=CARD)
+        row = tk.Frame(self, bg=COLOR_CARD)
         row.pack(fill="x", padx=12, pady=(8, 0))
-        self.entry = tk.Entry(row, width=5, justify="center", relief="flat", font=("Segoe UI", 12, "bold"),
-                              bg="#11151a", fg=FG, insertbackground=FG, disabledbackground=CARD,
-                              disabledforeground=CARD)
+        self.entry = tk.Entry(row, width=5, justify="center", relief="flat", font=(UI_FONT, 12, "bold"),
+                              bg=COLOR_INPUT_BG, fg=COLOR_TEXT, insertbackground=COLOR_TEXT, disabledbackground=COLOR_CARD,
+                              disabledforeground=COLOR_CARD)
         self.entry.pack(side="left", ipady=4)
-        self.unit = tk.Label(row, bg=CARD, fg=DIM, font=("Segoe UI", 10))
+        self.unit = tk.Label(row, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 10))
         self.unit.pack(side="left", padx=6)
-        self.btn = button(row, "", "#2ea36b", self.toggle, padx=14, pady=5)
+        self.btn = button(row, "", COLOR_REC_START, self.toggle, padx=14, pady=5)
         self.btn.pack(side="right")
-        self.wait_chk = tk.Checkbutton(self, text="Start at the start/finish line", variable=self.wait_var,
-                                       command=self.refresh_hint, bg=CARD, fg=FG, selectcolor="#11151a",
-                                       activebackground=CARD, activeforeground=FG, bd=0, highlightthickness=0,
-                                       cursor="hand2", font=("Segoe UI", 10))
+        self.wait_chk = tk.Checkbutton(self, text=MSG_REC_START_AT_LINE, variable=self.wait_var,
+                                       command=self.refresh_hint, bg=COLOR_CARD, fg=COLOR_TEXT, selectcolor=COLOR_INPUT_BG,
+                                       activebackground=COLOR_CARD, activeforeground=COLOR_TEXT, bd=0, highlightthickness=0,
+                                       cursor="hand2", font=(UI_FONT, 10))
         self.wait_chk.pack(anchor="w", padx=10, pady=(6, 0))
-        self.hint = tk.Label(self, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9))
+        self.hint = tk.Label(self, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, anchor="w", font=(UI_FONT, 9))
         self.hint.pack(fill="x", padx=12, pady=(6, 10))
         self.set_mode("manual")
 
@@ -376,7 +348,7 @@ class RecPanel(tk.Frame):
         self.mode = mode
         self.wait_var.set(self.waits.get(mode, False))
         for key, lbl in self.segs.items():
-            lbl.config(bg=ACCENT if key == mode else "#2a303a", fg="white" if key == mode else DIM)
+            lbl.config(bg=COLOR_ACCENT if key == mode else COLOR_BUTTON, fg=COLOR_WHITE if key == mode else COLOR_TEXT_DIM)
         self.entry.config(state="normal")
         self.entry.delete(0, "end")
         self.entry.insert(0, self.values.get(mode, ""))
@@ -384,30 +356,30 @@ class RecPanel(tk.Frame):
         self.refresh_hint()
 
     def hint_text(self):
-        hints = self.HINTS[self.mode]
+        hints = REC_HINTS[self.mode]
         return hints if self.mode == "manual" else hints[self.wait_var.get()]
 
     def refresh_hint(self):
-        self.hint.config(text=self.hint_text(), fg=DIM)
+        self.hint.config(text=self.hint_text(), fg=COLOR_TEXT_DIM)
 
     def toggle(self):
         if self.app.rec.active:
             return self.app.rec.stop()
         try:
             value = float(self.entry.get().replace(",", ".")) if self.mode != "manual" else 0
-            if self.mode == "laps" and not 1 <= value <= 200 or self.mode == "time" and not 0.5 <= value <= 600:
+            low, high = REC_LAPS_RANGE if self.mode == "laps" else REC_MINUTES_RANGE
+            if self.mode != "manual" and not low <= value <= high:
                 raise ValueError
         except ValueError:
-            return self.hint.config(text="Enter a valid " + ("lap count (1-200)" if self.mode == "laps"
-                                                            else "time in minutes (0.5-600)"), fg="#ff5c6c")
+            return self.hint.config(text=MSG_REC_BAD_LAPS if self.mode == "laps" else MSG_REC_BAD_MINUTES, fg=COLOR_BAD)
         error = self.app.begin(self.mode, int(value) if self.mode == "laps" else value,
                                self.mode != "manual" and self.wait_var.get())
-        self.hint.config(text=error or self.hint_text(), fg="#ff5c6c" if error else DIM)
+        self.hint.config(text=error or self.hint_text(), fg=COLOR_BAD if error else COLOR_TEXT_DIM)
 
     def sync(self):   # keep the start/stop button in step with the recorder
         r = self.app.rec
-        color = "#d9485a" if r.active else "#2ea36b"
-        self.btn.config(text="■  Stop recording" if r.file else "Cancel" if r.armed else "●  Start recording",
+        color = COLOR_REC_STOP if r.active else COLOR_REC_START
+        self.btn.config(text=MSG_REC_STOP if r.file else MSG_REC_CANCEL if r.armed else MSG_REC_START,
                         bg=color, activebackground=color)
         locked = "disabled" if r.active or self.mode == "manual" else "normal"
         self.entry.config(state=locked)
@@ -416,17 +388,16 @@ class RecPanel(tk.Frame):
 
 class FilePanel(tk.Frame):
     def __init__(self, master, app):
-        super().__init__(master, bg=CARD)
-        tk.Label(self, text="SESSION FILE  (shared by all tabs)", bg=CARD, fg=DIM,
-                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        row = tk.Frame(self, bg=CARD)
+        super().__init__(master, bg=COLOR_CARD)
+        tk.Label(self, text="SESSION FILE  (shared by all tabs)", bg=COLOR_CARD, fg=COLOR_TEXT_DIM,
+                 font=(UI_FONT, 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(self, bg=COLOR_CARD)
         row.pack(fill="x", padx=12)
-        self.name = tk.Label(row, text="No file loaded", bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 10))
+        self.name = tk.Label(row, text=MSG_FILE_NONE, bg=COLOR_CARD, fg=COLOR_TEXT, anchor="w", font=(UI_FONT, 10))
         self.name.pack(side="left", fill="x", expand=True)
-        button(row, "Open...", ACCENT, lambda: self.open(app), padx=14, pady=5).pack(side="right")
-        tk.Label(self, bg=CARD, fg=DIM, anchor="w", font=("Segoe UI", 9), text=
-                 "Or drop a recording (.csv) anywhere on this tab." if TkinterDnD
-                 else "pip install tkinterdnd2 to enable drag and drop.").pack(fill="x", padx=12, pady=(6, 10))
+        button(row, "Open...", COLOR_ACCENT, lambda: self.open(app), padx=14, pady=5).pack(side="right")
+        tk.Label(self, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, anchor="w", font=(UI_FONT, 9), text=
+                 MSG_FILE_DROP_HINT if TkinterDnD else MSG_FILE_NO_DROP).pack(fill="x", padx=12, pady=(6, 10))
 
     def open(self, app):
         path = filedialog.askopenfilename(initialdir=app.rec.folder, filetypes=[("Recordings", "*.csv")])
@@ -438,24 +409,24 @@ class TyreView(InfoView):
     """Info card + 4 tyre boxes on the left, the plot on the right."""
     def __init__(self, master, hist, live, on_move=None):
         super().__init__(master)
-        cards = tk.Frame(self.left, bg=BG)
+        cards = tk.Frame(self.left, bg=COLOR_BG)
         cards.pack()
         self.psi, self.tmp, self.pst, self.tst = [], [], [], []
         for i, name in enumerate(WHEELS):
-            c = tk.Frame(cards, bg=CARD, width=180, height=186)
+            c = tk.Frame(cards, bg=COLOR_CARD, width=180, height=186)
             c.grid(row=i // 2, column=i % 2, padx=5, pady=5)
             c.pack_propagate(False)
-            tk.Label(c, text=name, bg=CARD, fg=WHEEL_COLORS[i],
-                     font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
-            self.psi.append(tk.Label(c, text="--", bg=CARD, fg=FG, font=("Segoe UI", 24, "bold")))
+            tk.Label(c, text=name, bg=COLOR_CARD, fg=WHEEL_COLORS[i],
+                     font=(UI_FONT, 11, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+            self.psi.append(tk.Label(c, text="--", bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 24, "bold")))
             self.psi[-1].pack(anchor="w", padx=12)
-            self.pst.append(tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9)))
+            self.pst.append(tk.Label(c, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9)))
             self.pst[-1].pack(anchor="w", padx=12)
-            self.tmp.append(tk.Label(c, text="--", bg=CARD, fg=DIM, font=("Segoe UI", 16)))
+            self.tmp.append(tk.Label(c, text="--", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 16)))
             self.tmp[-1].pack(anchor="w", padx=12, pady=(8, 0))
-            self.tst.append(tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9)))
+            self.tst.append(tk.Label(c, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9)))
             self.tst[-1].pack(anchor="w", padx=12)
-        self.note = tk.Label(self.left, bg=BG, fg=DIM, font=("Segoe UI", 9))
+        self.note = tk.Label(self.left, bg=COLOR_BG, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9))
         self.note.pack(pady=(0, 4))
         self.plot = Plot(self, hist, live, on_move)
         self.plot.pack(side="left", fill="both", expand=True)
@@ -464,9 +435,9 @@ class TyreView(InfoView):
         for i in range(4):
             ok = psi is not None and psi[i] > 1
             t = core[i] if ok else 0
-            color = "#4aa3ff" if t < 70 else "#3ddc97" if t <= 100 else "#ff5c6c"
+            color = COLOR_TYRE_COLD if t < TYRE_CORE_COLD_C else COLOR_TYRE_OK if t <= TYRE_CORE_HOT_C else COLOR_TYRE_HOT
             self.psi[i].config(text=f"{psi[i]:.1f} psi" if ok else "--")
-            self.tmp[i].config(text=f"{t:.0f} °C core" if ok else "--", fg=color if ok else DIM)
+            self.tmp[i].config(text=f"{t:.0f} °C core" if ok else "--", fg=color if ok else COLOR_TEXT_DIM)
             p, c = (stats[i], stats[4 + i]) if stats else (None, None)
             self.pst[i].config(text=f"min {p[0]:.1f}   max {p[1]:.1f}   avg {p[2]:.1f}" if p else "")
             self.tst[i].config(text=f"min {c[0]:.0f}   max {c[1]:.0f}   avg {c[2]:.0f}" if c else "")
@@ -487,8 +458,9 @@ class LiveView(TyreView):
             [h.s[k][i] for k in range(4)], [h.s[k][i] for k in range(4, 8)])
         stats = r.summary() if r.file else series_stats(h.s)
         self.show_tyres(psi, core, stats)
-        self.note.config(text="min / max / avg: current recording" if r.file else
-                         f"min / max / avg: last {WINDOW_S // 60} min")
+        period = (f"{TYRES_PLOT_HISTORY_S // 60} min" if TYRES_PLOT_HISTORY_S % 60 == 0
+                  else f"{TYRES_PLOT_HISTORY_S} s")
+        self.note.config(text=MSG_TYRES_STATS_RECORDING if r.file else MSG_TYRES_STATS_HISTORY.format(period=period))
         self.show_live_info(d, h, r)
         self.panel.sync()
 
@@ -521,37 +493,37 @@ class FuelView(InfoView):
     """Info card + fuel readings + a planner on the left, the per-lap table on the right."""
     def __init__(self, master):
         super().__init__(master)
-        cards = tk.Frame(self.left, bg=BG)
+        cards = tk.Frame(self.left, bg=COLOR_BG)
         cards.pack()
         self.vals, self.subs, self.args, self.lines = {}, {}, None, None
         for i, key in enumerate(["FUEL", "LAST LAP", "AVERAGE / LAP", "LAPS LEFT"]):
-            c = tk.Frame(cards, bg=CARD, width=180, height=104)
+            c = tk.Frame(cards, bg=COLOR_CARD, width=180, height=104)
             c.grid(row=i // 2, column=i % 2, padx=5, pady=5)
             c.pack_propagate(False)
-            tk.Label(c, text=key, bg=CARD, fg=DIM, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
-            self.vals[key] = tk.Label(c, text="--", bg=CARD, fg=FG, font=("Segoe UI", 22, "bold"))
+            tk.Label(c, text=key, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+            self.vals[key] = tk.Label(c, text="--", bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 22, "bold"))
             self.vals[key].pack(anchor="w", padx=12)
-            self.subs[key] = tk.Label(c, bg=CARD, fg=DIM, font=("Segoe UI", 9))
+            self.subs[key] = tk.Label(c, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9))
             self.subs[key].pack(anchor="w", padx=12)
-        plan = tk.Frame(self.left, bg=CARD)
+        plan = tk.Frame(self.left, bg=COLOR_CARD)
         plan.pack(fill="x", padx=5, pady=5)
-        tk.Label(plan, text="PLAN", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        row = tk.Frame(plan, bg=CARD)
+        tk.Label(plan, text="PLAN", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(plan, bg=COLOR_CARD)
         row.pack(fill="x", padx=12, pady=(0, 10))
-        self.laps_in = tk.Entry(row, width=5, justify="center", relief="flat", font=("Segoe UI", 12, "bold"),
-                                bg="#11151a", fg=FG, insertbackground=FG)
-        self.laps_in.insert(0, "30")
+        self.laps_in = tk.Entry(row, width=5, justify="center", relief="flat", font=(UI_FONT, 12, "bold"),
+                                bg=COLOR_INPUT_BG, fg=COLOR_TEXT, insertbackground=COLOR_TEXT)
+        self.laps_in.insert(0, FUEL_PLAN_DEFAULT_LAPS)
         self.laps_in.pack(side="left", ipady=4)
         self.laps_in.bind("<KeyRelease>", lambda e: self.args and self.render(*self.args))
-        tk.Label(row, text="laps  →", bg=CARD, fg=DIM, font=("Segoe UI", 10)).pack(side="left", padx=6)
-        self.need = tk.Label(row, text="--", bg=CARD, fg=FG, font=("Segoe UI", 12, "bold"))
+        tk.Label(row, text="laps  →", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 10)).pack(side="left", padx=6)
+        self.need = tk.Label(row, text="--", bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 12, "bold"))
         self.need.pack(side="left")
-        right = tk.Frame(self, bg=CARD)
+        right = tk.Frame(self, bg=COLOR_CARD)
         right.pack(side="left", fill="both", expand=True)
-        tk.Label(right, text="  LAP     TIME         USED        LEFT", bg=CARD, fg=DIM, anchor="w",
-                 font=("Consolas", 11, "bold")).pack(fill="x", padx=12, pady=(12, 4))
-        self.table = tk.Listbox(right, bg=CARD, fg=FG, bd=0, highlightthickness=0, activestyle="none",
-                                selectbackground=CARD, font=("Consolas", 12))
+        tk.Label(right, text="  LAP     TIME         USED        LEFT", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, anchor="w",
+                 font=(MONO_FONT, 11, "bold")).pack(fill="x", padx=12, pady=(12, 4))
+        self.table = tk.Listbox(right, bg=COLOR_CARD, fg=COLOR_TEXT, bd=0, highlightthickness=0, activestyle="none",
+                                selectbackground=COLOR_CARD, font=(MONO_FONT, 12))
         self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
     def render(self, fuel, cap, rows, ms_by_lap, fg):   # rows: [lap, used or None, left]
@@ -594,7 +566,7 @@ class FuelLive(FuelView):
         h, r = self.app.hist, self.app.rec
         self.show_live_info(d, h, r)
         self.render(d["fuel"], d["capacity"], h.fuel_laps, {lap: ms for _, lap, ms in h.laps},
-                    FG if d["status"] == LIVE else DIM)
+                    COLOR_TEXT if d["status"] == ACC_STATUS_LIVE else COLOR_TEXT_DIM)
         self.panel.sync()
 
 
@@ -612,19 +584,19 @@ class FuelSession(FuelView):
         self.show_session_info(s)
         cap = float(s.meta.get("tank_l") or 0)
         self.render(s.fuel[-1] if s.fuel else None, cap, s.fuel_laps, {lap: ms for _, lap, ms in s.laps},
-                    FG if s.t else DIM)
+                    COLOR_TEXT if s.t else COLOR_TEXT_DIM)
 
 
 class TabbedPage(tk.Frame):
     """Live + Sessions tabs."""
     def __init__(self, master, app):
-        super().__init__(master, bg=BG)
-        bar = tk.Frame(self, bg=BG)
+        super().__init__(master, bg=COLOR_BG)
+        bar = tk.Frame(self, bg=COLOR_BG)
         bar.pack(fill="x", pady=(0, 8))
         self.views = {"Live": self.LIVE(self, app), "Sessions": self.SESSIONS(self, app)}
         self.tabs = {}
         for name in self.views:
-            tab = tk.Label(bar, text=name, padx=16, pady=6, cursor="hand2", font=("Segoe UI", 11, "bold"))
+            tab = tk.Label(bar, text=name, padx=16, pady=6, cursor="hand2", font=(UI_FONT, 11, "bold"))
             tab.pack(side="left", padx=(0, 4))
             tab.bind("<Button-1>", lambda e, n=name: self.select(n))
             self.tabs[name] = tab
@@ -634,7 +606,7 @@ class TabbedPage(tk.Frame):
         self.current = name
         for n, view in self.views.items():
             view.pack(fill="both", expand=True) if n == name else view.pack_forget()
-            self.tabs[n].config(fg=ACCENT if n == name else DIM, bg="#1f2530" if n == name else BG)
+            self.tabs[n].config(fg=COLOR_ACCENT if n == name else COLOR_TEXT_DIM, bg=COLOR_SELECTED_NAV if n == name else COLOR_BG)
 
     def update_view(self, d):
         if self.current == "Live":   # Sessions tabs only redraw on load / hover
@@ -678,23 +650,6 @@ def read_lap(r):
                 out=bool(out), inl=bool(inl))
 
 
-CARS = {0: "Porsche 991 GT3 R", 1: "Mercedes-AMG GT3", 2: "Ferrari 488 GT3", 3: "Audi R8 LMS",
-        4: "Lamborghini Huracan GT3", 5: "McLaren 650S GT3", 6: "Nissan GT-R GT3 2018", 7: "BMW M6 GT3",
-        8: "Bentley Continental GT3", 9: "Porsche 991 II GT3 Cup", 10: "Nissan GT-R GT3 2015",
-        11: "Bentley Continental GT3 15", 12: "Aston Martin V12 GT3", 13: "Lamborghini Gallardo R-EX",
-        14: "Jaguar G3", 15: "Lexus RC F GT3", 16: "Lamborghini Huracan GT3 Evo", 17: "Honda NSX GT3",
-        18: "Lamborghini Super Trofeo", 19: "Audi R8 LMS Evo", 20: "Aston Martin V8 GT3", 21: "Honda NSX GT3 Evo",
-        22: "McLaren 720S GT3", 23: "Porsche 911 II GT3 R", 24: "Ferrari 488 GT3 Evo", 25: "Mercedes-AMG GT3 2020",
-        26: "Ferrari 488 Challenge Evo", 27: "BMW M2 CS Racing", 28: "Porsche 992 GT3 Cup",
-        29: "Lamborghini ST Evo2", 30: "BMW M4 GT3", 31: "Audi R8 LMS Evo II", 32: "Ferrari 296 GT3",
-        33: "Lamborghini Huracan GT3 Evo2", 34: "Porsche 992 GT3 R", 35: "McLaren 720S GT3 Evo",
-        36: "Ford Mustang GT3", 50: "Alpine A110 GT4", 51: "Aston Martin Vantage GT4", 52: "Audi R8 LMS GT4",
-        53: "BMW M4 GT4", 55: "Chevrolet Camaro GT4", 56: "Ginetta G55 GT4", 57: "KTM X-Bow GT4",
-        58: "Maserati MC GT4", 59: "McLaren 570S GT4", 60: "Mercedes-AMG GT4", 61: "Porsche 718 Cayman GT4",
-        80: "Audi R8 LMS GT2", 82: "KTM X-Bow GT2", 83: "Maserati MC20 GT2", 84: "Mercedes-AMG GT2",
-        85: "Porsche 911 GT2 RS CS Evo", 86: "Porsche 935"}
-
-
 def car_category(model):
     return "GT4" if 50 <= model <= 61 else "GT2" if 80 <= model <= 86 else \
         "Cup" if model in (9, 18, 26, 27, 28, 29) else "GT3"
@@ -710,8 +665,7 @@ class Broadcast:
         self.sock.setblocking(False)
         self.sock.bind(("", 0))
         self.conn, self.last_rx, self.last_try = None, 0.0, 0.0
-        self.status = (f"waiting for ACC (port {port})" if port else
-                       "broadcasting is not set up (broadcasting.json)")
+        self.status = MSG_BC_WAITING.format(port=port) if port else MSG_BC_NOT_SET_UP
         self.entries, self.cars, self.laps = {}, {}, []
         atexit.register(self.close)   # unregister even if the window is closed in an unusual way
         self.session_key = self.session_type = self.player = None
@@ -727,23 +681,21 @@ class Broadcast:
         except Exception:
             self.found = False
         self.port = int(cfg.get("updListenerPort", cfg.get("udpListenerPort", 0)) or 0)   # ACC spells it "upd"
-        self.addr = ("127.0.0.1", self.port or 9000)
-        self.pw, self.cpw = cfg.get("connectionPassword", "asd"), cfg.get("commandPassword", "")
+        self.addr = ("127.0.0.1", self.port or BC_DEFAULT_PORT)
+        self.pw, self.cpw = cfg.get("connectionPassword", BC_DEFAULT_PASSWORD), cfg.get("commandPassword", "")
 
     def diagnose(self):   # one plain sentence about what is wrong right now
         if self.conn is not None:
-            return "Connected, waiting for the session data..."
+            return MSG_BC_CONNECTED_WAITING
         if not self.found:
-            return "broadcasting.json not found: open 'Broadcasting' and use step 1."
+            return MSG_BC_FILE_MISSING
         if self.port <= 0:
-            return "broadcasting.json has no port set: open 'Broadcasting' and use step 1."
+            return MSG_BC_NO_PORT
         if self.refused:
-            return f"ACC refused the connection ({self.refused}): check the password in broadcasting.json."
+            return MSG_BC_REFUSED.format(reason=self.refused)
         if self.listening is False:
-            return (f"Nothing answers on port {self.port}: ACC is closed, in the menus, or started before "
-                    "the file was written. Join a session; if it persists restart ACC.")
-        return (f"ACC is not answering on port {self.port}. Make sure you are in a session; if you left and "
-                "rejoined or restarted this app, a restart of ACC clears stale connections.")
+            return MSG_BC_NOTHING_LISTENING.format(port=self.port)
+        return MSG_BC_NOT_ANSWERING.format(port=self.port)
 
     @staticmethod
     def config_path():
@@ -757,9 +709,9 @@ class Broadcast:
         return os.path.join(docs, "Assetto Corsa Competizione", "Config", "broadcasting.json")
 
     def setup(self):   # write ACC's broadcasting config (UTF-16 with BOM, like ACC's own files)
-        text = '{\r\n"updListenerPort": 9000,\r\n"connectionPassword": "asd",\r\n"commandPassword": ""\r\n}'
-        if not messagebox.askyesno("Broadcasting setup", "Write ACC's broadcasting settings (port 9000, password "
-                                   f"'asd') to:\n\n{self.path}\n\nAn existing file is saved as .bak first."):
+        text = (f'{{\r\n"updListenerPort": {BC_DEFAULT_PORT},\r\n"connectionPassword": "{BC_DEFAULT_PASSWORD}",'
+                '\r\n"commandPassword": ""\r\n}')
+        if not messagebox.askyesno(MSG_GUIDE_TITLE, MSG_GUIDE_CONFIRM_WRITE.format(path=self.path)):
             return
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -768,10 +720,11 @@ class Broadcast:
             with open(self.path, "wb") as f:
                 f.write(b"\xff\xfe" + text.encode("utf-16-le"))
         except OSError as e:
-            return messagebox.showerror("Broadcasting setup", f"Could not write the file:\n{e}")
-        self.addr, self.pw, self.cpw, self.status = ("127.0.0.1", 9000), "asd", "", "restart ACC to apply"
-        self.found, self.port, self.listening, self.refused = True, 9000, None, ""
-        messagebox.showinfo("Broadcasting setup", "Done. Now restart ACC (it only reads this file at startup).")
+            return messagebox.showerror(MSG_GUIDE_TITLE, MSG_GUIDE_WRITE_ERROR.format(error=e))
+        self.addr, self.pw, self.cpw = ("127.0.0.1", BC_DEFAULT_PORT), BC_DEFAULT_PASSWORD, ""
+        self.status = MSG_BC_RESTART_TO_APPLY
+        self.found, self.port, self.listening, self.refused = True, BC_DEFAULT_PORT, None, ""
+        messagebox.showinfo(MSG_GUIDE_TITLE, MSG_GUIDE_WRITE_DONE)
 
     def send(self, payload):
         try:
@@ -912,52 +865,46 @@ def sec(ms):
 
 class BroadcastGuide(tk.Toplevel):
     """Step-by-step setup window with a live checklist of what works and what doesn't."""
-    STEPS = [("Write the settings file", "Creates ACC's broadcasting.json (port 9000, password asd).", "Write file"),
-             ("Restart ACC", "ACC only reads the file when it starts.", None),
-             ("Start or join a session", "Practice or qualifying, on track or in the pits (not in the menus).", None),
-             ("Check the status below", "Every line turns green once ACC answers.", None)]
-    CHECKS = ("Settings file", "Broadcasting enabled", "ACC listening", "Connected")
-
     def __init__(self, master, bc):
         super().__init__(master)
         self.bc = bc
-        self.title("Broadcasting setup")
-        self.configure(bg=CARD)
+        self.title(MSG_GUIDE_TITLE)
+        self.configure(bg=COLOR_CARD)
         self.resizable(False, False)
         self.transient(master.winfo_toplevel())
-        tk.Label(self, text="Broadcasting setup", bg=CARD, fg=FG, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
-        tk.Label(self, text="Needed to see the other drivers' laps. Follow the steps in order.", bg=CARD,
-                 fg=DIM, font=("Segoe UI", 10)).pack(anchor="w", padx=24, pady=(0, 12))
-        for n, (title, desc, action) in enumerate(self.STEPS, 1):
-            row = tk.Frame(self, bg=CARD)
+        tk.Label(self, text=MSG_GUIDE_TITLE, bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 16, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
+        tk.Label(self, text=MSG_GUIDE_INTRO, bg=COLOR_CARD,
+                 fg=COLOR_TEXT_DIM, font=(UI_FONT, 10)).pack(anchor="w", padx=24, pady=(0, 12))
+        for n, (title, desc, action) in enumerate(GUIDE_STEPS, 1):
+            row = tk.Frame(self, bg=COLOR_CARD)
             row.pack(fill="x", padx=24, pady=4)
-            tk.Label(row, text=str(n), width=2, bg=ACCENT, fg="white", font=("Segoe UI", 10, "bold")).pack(side="left", anchor="n", padx=(0, 12))
-            col = tk.Frame(row, bg=CARD)
+            tk.Label(row, text=str(n), width=2, bg=COLOR_ACCENT, fg=COLOR_WHITE, font=(UI_FONT, 10, "bold")).pack(side="left", anchor="n", padx=(0, 12))
+            col = tk.Frame(row, bg=COLOR_CARD)
             col.pack(side="left", fill="x", expand=True)
-            tk.Label(col, text=title, bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 11, "bold")).pack(fill="x")
-            tk.Label(col, text=desc, bg=CARD, fg=DIM, anchor="w", justify="left", wraplength=330,
-                     font=("Segoe UI", 9)).pack(fill="x")
+            tk.Label(col, text=title, bg=COLOR_CARD, fg=COLOR_TEXT, anchor="w", font=(UI_FONT, 11, "bold")).pack(fill="x")
+            tk.Label(col, text=desc, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, anchor="w", justify="left", wraplength=330,
+                     font=(UI_FONT, 9)).pack(fill="x")
             if action:
-                button(row, action, ACCENT, self.write, padx=10, pady=3).pack(side="right", anchor="n", padx=(10, 0))
-        tk.Label(self, text="STATUS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=24, pady=(16, 4))
-        box = tk.Frame(self, bg="#11151a")
+                button(row, action, COLOR_ACCENT, self.write, padx=10, pady=3).pack(side="right", anchor="n", padx=(10, 0))
+        tk.Label(self, text="STATUS", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 8, "bold")).pack(anchor="w", padx=24, pady=(16, 4))
+        box = tk.Frame(self, bg=COLOR_INPUT_BG)
         box.pack(fill="x", padx=24)
         self.rows = []
-        for title in self.CHECKS:
-            row = tk.Frame(box, bg="#11151a")
+        for title in GUIDE_CHECKS:
+            row = tk.Frame(box, bg=COLOR_INPUT_BG)
             row.pack(fill="x", padx=12, pady=5)
-            dot = tk.Label(row, text="●", bg="#11151a", fg=DIM, font=("Segoe UI", 12))
+            dot = tk.Label(row, text="●", bg=COLOR_INPUT_BG, fg=COLOR_TEXT_DIM, font=(UI_FONT, 12))
             dot.pack(side="left", anchor="n", padx=(0, 10))
-            col = tk.Frame(row, bg="#11151a")
+            col = tk.Frame(row, bg=COLOR_INPUT_BG)
             col.pack(side="left", fill="x", expand=True)
-            tk.Label(col, text=title, bg="#11151a", fg=FG, anchor="w", font=("Segoe UI", 10, "bold")).pack(fill="x")
-            detail = tk.Label(col, bg="#11151a", fg=DIM, anchor="w", justify="left", wraplength=390, font=("Segoe UI", 9))
+            tk.Label(col, text=title, bg=COLOR_INPUT_BG, fg=COLOR_TEXT, anchor="w", font=(UI_FONT, 10, "bold")).pack(fill="x")
+            detail = tk.Label(col, bg=COLOR_INPUT_BG, fg=COLOR_TEXT_DIM, anchor="w", justify="left", wraplength=390, font=(UI_FONT, 9))
             detail.pack(fill="x")
             self.rows.append((dot, detail))
-        foot = tk.Frame(self, bg=CARD)
+        foot = tk.Frame(self, bg=COLOR_CARD)
         foot.pack(fill="x", padx=24, pady=(14, 20))
-        button(foot, "Close", "#2a303a", self.destroy, padx=16, pady=4).pack(side="right")
-        button(foot, "Open config folder", "#2a303a", self.open_folder, padx=12, pady=4).pack(side="right", padx=8)
+        button(foot, "Close", COLOR_BUTTON, self.destroy, padx=16, pady=4).pack(side="right")
+        button(foot, "Open config folder", COLOR_BUTTON, self.open_folder, padx=12, pady=4).pack(side="right", padx=8)
         self.update_idletasks()
         top = master.winfo_toplevel()
         self.geometry(f"+{top.winfo_x() + (top.winfo_width() - self.winfo_width()) // 2}"
@@ -978,17 +925,16 @@ class BroadcastGuide(tk.Toplevel):
             return
         bc, port = self.bc, self.bc.addr[1]
         checks = [
-            (bc.found, f"Found: {bc.path}" if bc.found else f"Not found: {bc.path}. Use step 1."),
-            (bc.port > 0, f"Port {bc.port} is set." if bc.port > 0 else "No port set in the file. Use step 1."),
-            (bc.listening, {True: f"ACC answers on port {port}.", None: "Checking..."}.get(bc.listening,
-             f"Nothing answers on port {port}. ACC is closed, or it started before the file was written: restart ACC.")),
-            (bc.conn is not None, "Connected: lap data is coming in." if bc.conn is not None else
-             f"ACC refused the connection ({bc.refused}). The password in the file must be 'asd': use step 1."
-             if bc.refused else "Not connected yet.")]
+            (bc.found, (MSG_GUIDE_FILE_FOUND if bc.found else MSG_GUIDE_FILE_MISSING).format(path=bc.path)),
+            (bc.port > 0, MSG_GUIDE_PORT_SET.format(port=bc.port) if bc.port > 0 else MSG_GUIDE_PORT_MISSING),
+            (bc.listening, {True: MSG_GUIDE_LISTENING, None: MSG_GUIDE_CHECKING}.get(
+                bc.listening, MSG_GUIDE_NOT_LISTENING).format(port=port)),
+            (bc.conn is not None, MSG_GUIDE_CONNECTED if bc.conn is not None else
+             MSG_GUIDE_REFUSED.format(reason=bc.refused) if bc.refused else MSG_GUIDE_NOT_CONNECTED)]
         for (dot, detail), (state, text) in zip(self.rows, checks):
-            dot.config(fg="#3ddc97" if state else "#ff5c6c" if state is False else DIM)
+            dot.config(fg=COLOR_GOOD if state else COLOR_BAD if state is False else COLOR_TEXT_DIM)
             detail.config(text=text)
-        self.after(500, self.refresh)
+        self.after(GUIDE_REFRESH_MS, self.refresh)
 
 
 class DashboardPage(tk.Frame):
@@ -1001,7 +947,7 @@ class DashboardPage(tk.Frame):
             ("GAP", 9), ("S1", 9), ("S2", 9), ("S3", 9), ("AIR", 4), ("TRK", 4), ("GRIP", 8)]
     DIVS = {3, 7, 11}   # a vertical rule follows these columns: [who] | [times] | [gaps] | [conditions]
     GROUPS = [(0, 3, ""), (4, 7, "TIMES"), (8, 11, "GAP TO FASTEST"), (12, 14, "CONDITIONS")]
-    FONT = ("Consolas", 11)
+    FONT = (MONO_FONT, 11)
 
     @classmethod
     def header_segs(cls):   # [(text, tag)] for the group row and the column-name row
@@ -1022,75 +968,75 @@ class DashboardPage(tk.Frame):
         return f"{str(text)[:width]:<{width}} "
 
     def __init__(self, master, app):
-        super().__init__(master, bg=BG)
+        super().__init__(master, bg=COLOR_BG)
         self.bc, self.kind, self.sig, self.sel, self.ids, self.guide = app.bc, None, None, None, [], None
-        top = tk.Frame(self, bg=BG)
+        top = tk.Frame(self, bg=COLOR_BG)
         top.pack(fill="x", pady=(0, 8))
-        self.heading = tk.Label(top, text="Waiting for a session...", bg=BG, fg=FG, font=("Segoe UI", 14, "bold"))
+        self.heading = tk.Label(top, text=MSG_DASH_WAITING, bg=COLOR_BG, fg=COLOR_TEXT, font=(UI_FONT, 14, "bold"))
         self.heading.pack(side="left")
-        self.pane_btn = button(top, "Drivers ▸", "#2a303a", self.toggle_pane, padx=10, pady=4)
+        self.pane_btn = button(top, "Drivers ▸", COLOR_BUTTON, self.toggle_pane, padx=10, pady=4)
         self.pane_btn.pack(side="left", padx=16)
-        self.legend_btn = button(top, "Legend", "#2a303a", self.open_legend, padx=12, pady=4)
+        self.legend_btn = button(top, "Legend", COLOR_BUTTON, self.open_legend, padx=12, pady=4)
         self.legend_btn.pack(side="right", padx=(8, 0))
         self.legend = None
-        self.guide_btn = button(top, "Broadcasting", ACCENT, self.open_guide, padx=12, pady=4)
+        self.guide_btn = button(top, "Broadcasting", COLOR_ACCENT, self.open_guide, padx=12, pady=4)
         self.guide_btn.pack(side="right")
         self.guide_shown = True
-        self.dot = tk.Label(top, text="●", bg=BG, fg="#ff5c6c", font=("Segoe UI", 12))   # connection state
+        self.dot = tk.Label(top, text="●", bg=COLOR_BG, fg=COLOR_BAD, font=(UI_FONT, 12))   # connection state
         self.dot.pack(side="right", padx=(0, 6))
         self.view = tk.StringVar(value=self.VIEWS[0])
         self.view_menu = tk.OptionMenu(top, self.view, *self.VIEWS, command=lambda v: self.refresh())
-        self.view_menu.config(bg="#2a303a", fg=FG, activebackground=ACCENT, activeforeground="white", bd=0,
-                              highlightthickness=0, font=("Segoe UI", 10, "bold"), width=11, anchor="w")
-        self.view_menu["menu"].config(bg=CARD, fg=FG, bd=0)
+        self.view_menu.config(bg=COLOR_BUTTON, fg=COLOR_TEXT, activebackground=COLOR_ACCENT, activeforeground=COLOR_WHITE, bd=0,
+                              highlightthickness=0, font=(UI_FONT, 10, "bold"), width=11, anchor="w")
+        self.view_menu["menu"].config(bg=COLOR_CARD, fg=COLOR_TEXT, bd=0)
         self.view_menu.pack(side="right", padx=(0, 10))
         self.driver = tk.StringVar(value=self.ALL)
         self.menu = tk.OptionMenu(top, self.driver, self.ALL)
-        self.menu.config(bg="#2a303a", fg=FG, activebackground=ACCENT, activeforeground="white", bd=0,
-                         highlightthickness=0, font=("Segoe UI", 10, "bold"), width=28, anchor="w")
-        self.menu["menu"].config(bg=CARD, fg=FG, bd=0)
+        self.menu.config(bg=COLOR_BUTTON, fg=COLOR_TEXT, activebackground=COLOR_ACCENT, activeforeground=COLOR_WHITE, bd=0,
+                         highlightthickness=0, font=(UI_FONT, 10, "bold"), width=28, anchor="w")
+        self.menu["menu"].config(bg=COLOR_CARD, fg=COLOR_TEXT, bd=0)
         self.menu.pack(side="right")
-        self.pane = left = tk.Frame(self, bg=CARD, width=330)
+        self.pane = left = tk.Frame(self, bg=COLOR_CARD, width=330)
         left.pack(side="left", fill="y", padx=(0, 10))
         left.pack_propagate(False)
-        tk.Label(left, text="DRIVERS", bg=CARD, fg=DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        self.drivers = tk.Listbox(left, bg=CARD, fg=FG, bd=0, highlightthickness=0, activestyle="none",
-                                  selectbackground="#2a3b55", selectforeground=FG, exportselection=False,
-                                  font=("Consolas", 10))
+        tk.Label(left, text="DRIVERS", bg=COLOR_CARD, fg=COLOR_TEXT_DIM, font=(UI_FONT, 8, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        self.drivers = tk.Listbox(left, bg=COLOR_CARD, fg=COLOR_TEXT, bd=0, highlightthickness=0, activestyle="none",
+                                  selectbackground=COLOR_LIST_SELECTED, selectforeground=COLOR_TEXT, exportselection=False,
+                                  font=(MONO_FONT, 10))
         self.drivers.pack(fill="both", expand=True, padx=8, pady=(0, 10))
         self.drivers.bind("<<ListboxSelect>>", self.pick)
-        self.card = card = tk.Frame(self, bg=CARD)
+        self.card = card = tk.Frame(self, bg=COLOR_CARD)
         card.pack(side="left", fill="both", expand=True)
         self.pane_open = False
         self.pane.pack_forget()   # collapsed: the table gets the full width
-        self.head = tk.Text(card, bg=CARD, fg=DIM, bd=0, highlightthickness=0, height=2, wrap="none",
+        self.head = tk.Text(card, bg=COLOR_CARD, fg=COLOR_TEXT_DIM, bd=0, highlightthickness=0, height=2, wrap="none",
                             font=(self.FONT[0], self.FONT[1], "bold"), cursor="arrow", spacing1=1, spacing3=2)
         self.head.pack(fill="x", padx=12, pady=(10, 4))
-        self.head.tag_configure("grp", foreground=ACCENT)
-        self.head.tag_configure("col", foreground="#aeb6c2")
-        self.head.tag_configure("div", foreground="#3a4250")
+        self.head.tag_configure("grp", foreground=COLOR_ACCENT)
+        self.head.tag_configure("col", foreground=COLOR_TABLE_HEADER)
+        self.head.tag_configure("div", foreground=COLOR_TABLE_DIVIDER)
         groups, names = self.header_segs()
         for line in (groups, names):
             for text, tag in line:
                 self.head.insert("end", text, tag)
             self.head.insert("end", "\n" if line is groups else "")
         self.head.config(state="disabled")
-        self.text = tk.Text(card, bg=CARD, fg=FG, bd=0, highlightthickness=0, font=self.FONT,
+        self.text = tk.Text(card, bg=COLOR_CARD, fg=COLOR_TEXT, bd=0, highlightthickness=0, font=self.FONT,
                             state="disabled", wrap="none", cursor="arrow",
                             spacing1=3, spacing3=3, xscrollcommand=self.scrolled)
         self.text.pack(fill="both", expand=True, padx=12, pady=(0, 2))
         self.hbar = tk.Scrollbar(card, orient="horizontal", command=self.xview)   # only matters on narrow windows
         self.hbar_shown = False   # starts hidden (not packed)
         bold = (self.FONT[0], self.FONT[1], "bold")
-        self.text.tag_configure("inv", foreground="#ff5c6c")
-        self.text.tag_configure("best", foreground="#c77dff", font=bold)
-        self.text.tag_configure("fast", foreground=LAP, font=bold)
-        self.text.tag_configure("green", foreground="#3ddc97", font=bold)
-        self.text.tag_configure("zebra", background="#232a34")   # alternate rows
-        self.text.tag_configure("div", foreground="#3a4250")
-        self.text.tag_configure("gpos", foreground="#ff5c6c")
-        self.text.tag_configure("gneg", foreground="#3ddc97")
-        self.text.tag_configure("dim", foreground=DIM)
+        self.text.tag_configure("inv", foreground=COLOR_BAD)
+        self.text.tag_configure("best", foreground=COLOR_FASTEST, font=bold)
+        self.text.tag_configure("fast", foreground=COLOR_LAP_MARK, font=bold)
+        self.text.tag_configure("green", foreground=COLOR_GOOD, font=bold)
+        self.text.tag_configure("zebra", background=COLOR_TABLE_ZEBRA)   # alternate rows
+        self.text.tag_configure("div", foreground=COLOR_TABLE_DIVIDER)
+        self.text.tag_configure("gpos", foreground=COLOR_BAD)
+        self.text.tag_configure("gneg", foreground=COLOR_GOOD)
+        self.text.tag_configure("dim", foreground=COLOR_TEXT_DIM)
 
     def xview(self, *args):   # header and rows scroll sideways together
         self.text.xview(*args)
@@ -1120,34 +1066,27 @@ class DashboardPage(tk.Frame):
     def open_legend(self):
         if self.legend is not None and self.legend.winfo_exists():
             return self.legend.lift()
-        w = self.legend = tk.Toplevel(self, bg=BG)
+        w = self.legend = tk.Toplevel(self, bg=COLOR_BG)
         w.title("Legend")
         w.resizable(False, False)
-        tk.Label(w, text="Colour legend", bg=BG, fg=FG, font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(14, 8))
-        rows = [("1:42.123", "best", "Purple - fastest valid lap of the session; also the fastest valid time in a sector."),
-                ("1:42.456", "green", "Green lap time - not the fastest lap, but it contains one or more sectors that are the fastest valid ones (shown in purple)."),
-                ("1:41.900", "fast", "Yellow - fastest lap time or sector among invalidated laps."),
-                ("1:43.001", "inv", "Red - invalidated lap (track limits, cut...)."),
-                ("+0.350", "gpos", "Gap in red - slower than the fastest time."),
-                ("-0.120", "gneg", "Gap in green - faster than the fastest valid time (an invalid lap)."),
-                ("--", "dim", "No time, or no reference available yet.")]
-        box = tk.Frame(w, bg=CARD)
+        tk.Label(w, text="Colour legend", bg=COLOR_BG, fg=COLOR_TEXT, font=(UI_FONT, 13, "bold")).pack(anchor="w", padx=18, pady=(14, 8))
+        box = tk.Frame(w, bg=COLOR_CARD)
         box.pack(fill="both", padx=16, pady=(0, 10))
-        tags = {"best": ("#c77dff", "bold"), "green": ("#3ddc97", "bold"), "fast": (LAP, "bold"),
-                "inv": ("#ff5c6c", "normal"), "gpos": ("#ff5c6c", "normal"), "gneg": ("#3ddc97", "normal"), "dim": (DIM, "normal")}
-        for sample, t, text in rows:
-            r = tk.Frame(box, bg=CARD)
+        tags = {"best": (COLOR_FASTEST, "bold"), "green": (COLOR_GOOD, "bold"), "fast": (COLOR_LAP_MARK, "bold"),
+                "inv": (COLOR_BAD, "normal"), "gpos": (COLOR_BAD, "normal"), "gneg": (COLOR_GOOD, "normal"), "dim": (COLOR_TEXT_DIM, "normal")}
+        for sample, t, text in DASH_LEGEND_ROWS:
+            r = tk.Frame(box, bg=COLOR_CARD)
             r.pack(fill="x", padx=12, pady=5)
-            tk.Label(r, text=sample, width=9, anchor="w", bg=CARD, fg=tags[t][0],
+            tk.Label(r, text=sample, width=9, anchor="w", bg=COLOR_CARD, fg=tags[t][0],
                      font=(self.FONT[0], self.FONT[1], tags[t][1])).pack(side="left")
-            tk.Label(r, text=text, bg=CARD, fg=FG, font=("Segoe UI", 10), justify="left", wraplength=420,
+            tk.Label(r, text=text, bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 10), justify="left", wraplength=420,
                      anchor="w").pack(side="left", padx=(10, 0))
-        tk.Label(w, text="Gaps are measured against the purple times (fastest invalid times when no valid lap exists yet).",
-                 bg=BG, fg=DIM, font=("Segoe UI", 9), wraplength=500, justify="left").pack(anchor="w", padx=18, pady=(0, 14))
+        tk.Label(w, text=MSG_DASH_LEGEND_NOTE,
+                 bg=COLOR_BG, fg=COLOR_TEXT_DIM, font=(UI_FONT, 9), wraplength=500, justify="left").pack(anchor="w", padx=18, pady=(0, 14))
 
     def label(self, cid):
         e = self.bc.entries[cid]
-        return f"#{e['num']}  {self.bc.name(cid)}  -  {CARS.get(e['model'], 'Car #' + str(e['model']))}"
+        return f"#{e['num']}  {self.bc.name(cid)}  -  {ACC_CAR_MODELS.get(e['model'], 'Car #' + str(e['model']))}"
 
     def choose(self, cid):   # from the dropdown or the driver list
         self.sel = cid
@@ -1165,7 +1104,7 @@ class DashboardPage(tk.Frame):
     def update_view(self, d):
         bc = self.bc
         ok = bc.conn is not None
-        self.dot.config(fg="#3ddc97" if ok else "#ff5c6c")
+        self.dot.config(fg=COLOR_GOOD if ok else COLOR_BAD)
         if ok == self.guide_shown:   # button only while setup is needed
             self.guide_shown = not ok
             self.guide_btn.pack(side="right", before=self.dot) if not ok else self.guide_btn.pack_forget()
@@ -1173,7 +1112,7 @@ class DashboardPage(tk.Frame):
         if kind != self.kind:   # session identified: set the defaults for it
             self.kind = kind
             self.view.set("Standings" if kind == "quali" else "All laps")   # qualifying opens on the standings
-            self.heading.config(text=self.LABELS.get(kind, "Waiting for a session..."))
+            self.heading.config(text=self.LABELS.get(kind, MSG_DASH_WAITING))
         sig = (bc.version, kind, self.view.get(), self.sel)
         if sig != self.sig:
             self.sig = sig
@@ -1232,17 +1171,17 @@ class DashboardPage(tk.Frame):
         for c in self.ids:
             e = bc.entries[c]
             self.drivers.insert("end", f"{'▶' if c == bc.player else ' '} #{e['num']:<3} {bc.name(c)[:12]:<12} "
-                                       f"{CARS.get(e['model'], 'Car #' + str(e['model']))[:20]}")
+                                       f"{ACC_CAR_MODELS.get(e['model'], 'Car #' + str(e['model']))[:20]}")
         if self.sel is not None:
             self.drivers.selection_set(self.ids.index(self.sel))
         marks = self.marks(bc.laps)
         rows = self.build_rows(bc.laps, self.ids, self.view.get(), self.sel)
         if self.kind == "race":
-            rows, note = [], "Race view is coming in the next update."
+            rows, note = [], MSG_DASH_RACE_SOON
         elif self.kind is None:
             rows, note = [], bc.diagnose()
         else:
-            note = "No laps yet."
+            note = MSG_DASH_NO_LAPS
         self.text.config(state="normal")
         self.text.delete("1.0", "end")
         if not rows:
@@ -1286,7 +1225,7 @@ class DashboardPage(tk.Frame):
         rs = [sbest[k] if sbest[k] is not None else isb[k] for k in range(3)]
         e = self.bc.entries.get(l["car"], {})
         cells = [(l["n"], bad), (e.get("num", l["car"]), bad), (self.bc.name(l["car"], l["driver"]), bad),
-                 (CARS.get(e.get("model"), f"Car #{e.get('model', '?')}"), bad),
+                 (ACC_CAR_MODELS.get(e.get("model"), f"Car #{e.get('model', '?')}"), bad),
                  (lap_time(l["ms"] or 0) or "--", lap_tag())]
         cells += [(sec(v), tag(v, sbest[k], isb[k])) for k, v in enumerate(l["splits"])]
         def gtag(value, ref):   # red: slower than the fastest valid time, green: faster
@@ -1333,13 +1272,13 @@ class Recorder:
 
     def open(self, d, clock):
         os.makedirs(self.folder, exist_ok=True)
-        session = SESSIONS.get(d["session"], "session").lower().replace(" ", "")
+        session = ACC_SESSION_TYPES.get(d["session"], "session").lower().replace(" ", "")
         self.last_file = f"{d['car'] or 'acc'}_{d['track'] or 'track'}_{session}_{datetime.now():%Y%m%d_%H%M%S}.csv"
         self.file = open(os.path.join(self.folder, self.last_file), "w", newline="")
         self.writer = csv.writer(self.file)
         mode = {"manual": "manual", "laps": f"{self.limit:g} laps", "time": f"{self.limit:g} min"}[self.mode]
         for key, value in [("car", d["car"]), ("track", d["track"]),   # constant values: written once
-                           ("session", SESSIONS.get(d["session"], "")),
+                           ("session", ACC_SESSION_TYPES.get(d["session"], "")),
                            ("ballast_kg", f"{d['ballast']:.0f}"), ("tank_l", f"{d['capacity']:.0f}" if 20 < d["capacity"] < 200 else ""), ("mode", mode), ("start_line", "yes" if self.wait else "no"),
                            ("started", f"{datetime.now():%Y-%m-%d %H:%M:%S}")]:
             self.writer.writerow([f"# {key}", value])
@@ -1395,65 +1334,68 @@ class App:
         root.title(APP_NAME)
         root.geometry("1500x780")
         root.minsize(900, 520)
-        root.configure(bg=BG)
+        root.configure(bg=COLOR_BG)
         self.acc, self.hist = ACC(), History()
         self.last = self.prev_laps = None
         self.last_store = -1.0
         self.session_views, self.fuel_line, self.pit_seen, self.prev_sector = [], None, False, None
         self.bc = Broadcast()
-        self.rec = Recorder(os.path.join(BASE_DIR, "recordings"))
+        self.rec = Recorder(RECORDINGS_DIR)
         root.protocol("WM_DELETE_WINDOW", lambda: (self.rec.stop(), self.bc.close(), root.destroy()))
-        side = tk.Frame(root, bg=PANEL, width=190)
+        side = tk.Frame(root, bg=COLOR_SIDEBAR, width=190)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         self.logo = load_icon()
         if self.logo:
             root.iconphoto(True, self.logo)
-            tk.Label(side, image=self.logo, bg=PANEL).pack(pady=(18, 16))
+            tk.Label(side, image=self.logo, bg=COLOR_SIDEBAR).pack(pady=(18, 16))
         else:
-            tk.Label(side, text="Dashboard", bg=PANEL, fg=FG, font=("Segoe UI", 14, "bold")).pack(pady=(20, 22))
-        main = tk.Frame(root, bg=BG)
+            tk.Label(side, text="Dashboard", bg=COLOR_SIDEBAR, fg=COLOR_TEXT, font=(UI_FONT, 14, "bold")).pack(pady=(20, 22))
+        main = tk.Frame(root, bg=COLOR_BG)
         main.pack(side="left", fill="both", expand=True, padx=14, pady=12)
-        head = tk.Frame(main, bg=BG)
+        head = tk.Frame(main, bg=COLOR_BG)
         head.pack(fill="x")
-        self.title = tk.Label(head, bg=BG, fg=FG, font=("Segoe UI", 16, "bold"))
+        self.title = tk.Label(head, bg=COLOR_BG, fg=COLOR_TEXT, font=(UI_FONT, 16, "bold"))
         self.title.pack(side="left")
-        self.rec_label = tk.Label(head, bg=BG, fg=DIM, font=("Segoe UI", 11, "bold"))
+        self.rec_label = tk.Label(head, bg=COLOR_BG, fg=COLOR_TEXT_DIM, font=(UI_FONT, 11, "bold"))
         self.rec_label.pack(side="right")
-        body = tk.Frame(main, bg=BG)
+        body = tk.Frame(main, bg=COLOR_BG)
         body.pack(fill="both", expand=True, pady=(10, 0))
         self.pages, self.items = {}, {}
         for cls in PAGES:
             page = cls(body, self)
             page.place(relx=0, rely=0, relwidth=1, relheight=1)
-            item = tk.Label(side, text=cls.title, bg=PANEL, fg=DIM, anchor="w", padx=22, pady=10,
-                            font=("Segoe UI", 11), cursor="hand2")
+            item = tk.Label(side, text=cls.title, bg=COLOR_SIDEBAR, fg=COLOR_TEXT_DIM, anchor="w", padx=22, pady=10,
+                            font=(UI_FONT, 11), cursor="hand2")
             item.pack(fill="x")
             item.bind("<Button-1>", lambda e, n=cls.title: self.show(n))
             self.pages[cls.title], self.items[cls.title] = page, item
-        tk.Label(side, text="more coming soon", bg=PANEL, fg="#444b55", anchor="w",
-                 padx=22, pady=10, font=("Segoe UI", 10, "italic")).pack(fill="x")
-        about = tk.Label(side, text="About", bg=PANEL, fg=DIM, anchor="w", padx=22, pady=12,
-                         font=("Segoe UI", 10), cursor="hand2")
+        tk.Label(side, text="more coming soon", bg=COLOR_SIDEBAR, fg=COLOR_SIDEBAR_SOON, anchor="w",
+                 padx=22, pady=10, font=(UI_FONT, 10, "italic")).pack(fill="x")
+        about = tk.Label(side, text="About", bg=COLOR_SIDEBAR, fg=COLOR_TEXT_DIM, anchor="w", padx=22, pady=12,
+                         font=(UI_FONT, 10), cursor="hand2")
         about.pack(side="bottom", fill="x")
         about.bind("<Button-1>", lambda e: self.about())
         self.show(PAGES[0].title)
+        if SETTINGS_WARNINGS:   # after the window exists, so the message box has a parent
+            root.after(300, lambda: messagebox.showwarning(MSG_SETTINGS_TITLE, MSG_SETTINGS_PROBLEMS.format(
+                path=SETTINGS_PATH, problems="\n".join(SETTINGS_WARNINGS)), parent=root))
         self.tick()
 
     def about(self):
         win = tk.Toplevel(self.root)
         win.title(f"About {APP_NAME}")
-        win.configure(bg=CARD)
+        win.configure(bg=COLOR_CARD)
         win.resizable(False, False)
         win.transient(self.root)
-        tk.Label(win, text=APP_NAME, bg=CARD, fg=FG, font=("Segoe UI", 16, "bold")).pack(padx=40, pady=(24, 12))
+        tk.Label(win, text=APP_NAME, bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 16, "bold")).pack(padx=40, pady=(24, 12))
         for key, value in (("Version", VERSION), ("Developer", DEVELOPER), ("Build date", BUILD_DATE)):
-            row = tk.Frame(win, bg=CARD)
+            row = tk.Frame(win, bg=COLOR_CARD)
             row.pack(fill="x", padx=40, pady=2)
-            tk.Label(row, text=key.upper(), width=11, anchor="w", bg=CARD, fg=DIM,
-                     font=("Segoe UI", 8, "bold")).pack(side="left")
-            tk.Label(row, text=value, bg=CARD, fg=FG, font=("Segoe UI", 11)).pack(side="left")
-        button(win, "Close", ACCENT, win.destroy, padx=18, pady=5).pack(pady=(18, 22))
+            tk.Label(row, text=key.upper(), width=11, anchor="w", bg=COLOR_CARD, fg=COLOR_TEXT_DIM,
+                     font=(UI_FONT, 8, "bold")).pack(side="left")
+            tk.Label(row, text=value, bg=COLOR_CARD, fg=COLOR_TEXT, font=(UI_FONT, 11)).pack(side="left")
+        button(win, "Close", COLOR_ACCENT, win.destroy, padx=18, pady=5).pack(pady=(18, 22))
         win.update_idletasks()
         x = self.root.winfo_x() + (self.root.winfo_width() - win.winfo_width()) // 2
         y = self.root.winfo_y() + (self.root.winfo_height() - win.winfo_height()) // 2
@@ -1464,13 +1406,13 @@ class App:
         self.pages[name].lift()
         self.title.config(text=name)
         for n, item in self.items.items():
-            item.config(fg=ACCENT if n == name else DIM, bg="#1f2530" if n == name else PANEL)
+            item.config(fg=COLOR_ACCENT if n == name else COLOR_TEXT_DIM, bg=COLOR_SELECTED_NAV if n == name else COLOR_SIDEBAR)
 
     def tick(self):
-        self.root.after(TICK_MS, self.tick)
+        self.root.after(APP_REFRESH_MS, self.tick)
         d, h = self.acc.read(), self.hist
-        live = d["status"] == LIVE
-        self.bc.grip = GRIPS[d["grip"]] if 0 <= d["grip"] < len(GRIPS) else "--"
+        live = d["status"] == ACC_STATUS_LIVE
+        self.bc.grip = ACC_TRACK_GRIP[d["grip"]] if 0 <= d["grip"] < len(ACC_TRACK_GRIP) else "--"
         self.bc.poll()
         if live:
             now = time.monotonic()
@@ -1495,7 +1437,7 @@ class App:
             elif h.sectors and h.clock - h.sectors[-1][0] < 3 and d["sector_ms"] > 0:
                 h.sectors[-1][2] = d["sector_ms"]   # sector time arrives a moment after the crossing
             self.prev_sector = sec
-            stored = h.clock - self.last_store >= STORE_EVERY
+            stored = h.clock - self.last_store >= REC_SAMPLE_INTERVAL_S
             if stored:
                 self.last_store = h.clock
                 h.t.append(h.clock)
@@ -1511,31 +1453,33 @@ class App:
         try:
             session = Session(path)
         except Exception as e:
-            return messagebox.showerror("Session", f"Could not read {os.path.basename(path)}:\n{e}")
+            return messagebox.showerror("Session", MSG_FILE_READ_ERROR.format(file=os.path.basename(path), error=e))
         for view in self.session_views:
             view.set_session(session)
 
     def begin(self, mode, limit=0, wait=False):
         d = self.acc.read()
         if not d["car"]:
-            return "ACC is not running yet."
+            return MSG_REC_ACC_NOT_RUNNING
         self.rec.start(mode, limit, d, self.hist.clock, wait)
 
     def update_recording_ui(self, clock, live):
         r = self.rec
         if r.armed:
-            self.rec_label.config(text="○ armed: waiting for the start/finish line (" + (f"{r.limit} laps" if r.mode == "laps" else f"{r.limit:g} min") + ")", fg=LAP)
+            target = f"{r.limit} laps" if r.mode == "laps" else f"{r.limit:g} min"
+            self.rec_label.config(text=MSG_REC_ARMED.format(target=target), fg=COLOR_LAP_MARK)
         elif r.file:
             t = int(clock - r.t0)
             extra = {"manual": "", "time": f" / {int(r.limit * 60) // 60:02d}:{int(r.limit * 60) % 60:02d}",
                      "laps": f"   lap {r.laps_done + 1} of {r.limit}"}[r.mode]
-            self.rec_label.config(text=f"● REC {t // 60:02d}:{t % 60:02d}{extra}", fg="#ff5c6c")
-        elif time.monotonic() - r.stopped_at < SAVED_SHOW_S:
-            self.rec_label.config(text=f"Saved: {r.last_file}", fg=ACCENT)
+            self.rec_label.config(text=MSG_REC_RUNNING.format(elapsed=f"{t // 60:02d}:{t % 60:02d}", extra=extra),
+                                  fg=COLOR_BAD)
+        elif time.monotonic() - r.stopped_at < REC_SAVED_NOTICE_S:
+            self.rec_label.config(text=MSG_REC_SAVED.format(file=r.last_file), fg=COLOR_ACCENT)
         elif live:
-            self.rec_label.config(text="● LIVE", fg="#3ddc97")
+            self.rec_label.config(text=MSG_STATUS_LIVE, fg=COLOR_GOOD)
         else:
-            self.rec_label.config(text="○ waiting for ACC", fg=DIM)
+            self.rec_label.config(text=MSG_STATUS_WAITING, fg=COLOR_TEXT_DIM)
 
 
 if __name__ == "__main__":
